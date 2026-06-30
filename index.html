@@ -1,0 +1,6083 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sision Junior School — CBC Results Management System</title>
+<style>
+  html,body,#root{margin:0;padding:0;background:#f4f4f4;}
+  *{box-sizing:border-box;}
+</style>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+</head>
+<body>
+<div id="root">
+  <div style="padding:40px;text-align:center;font-family:Arial,sans-serif;color:#666;">
+    Loading Sision CBC Results System…
+  </div>
+</div>
+<script>
+const {
+  useState,
+  useEffect,
+  useRef
+} = React;
+
+// ─── GRADING ────────────────────────────────────────────────────────────────
+const GRADES = [{
+  sub: "EE1",
+  level: "EE",
+  min: 90,
+  max: 100,
+  points: 8,
+  band: "Exceeding Expectations 1",
+  remark: "Exceptional mastery; exceeds expectations"
+}, {
+  sub: "EE2",
+  level: "EE",
+  min: 75,
+  max: 89,
+  points: 7,
+  band: "Exceeding Expectations 2",
+  remark: "Very strong performance"
+}, {
+  sub: "ME1",
+  level: "ME",
+  min: 58,
+  max: 74,
+  points: 6,
+  band: "Meeting Expectations 1",
+  remark: "Solid understanding"
+}, {
+  sub: "ME2",
+  level: "ME",
+  min: 41,
+  max: 57,
+  points: 5,
+  band: "Meeting Expectations 2",
+  remark: "Partial achievement"
+}, {
+  sub: "AE1",
+  level: "AE",
+  min: 31,
+  max: 40,
+  points: 4,
+  band: "Approaching Expectations 1",
+  remark: "Limited achievement"
+}, {
+  sub: "AE2",
+  level: "AE",
+  min: 21,
+  max: 30,
+  points: 3,
+  band: "Approaching Expectations 2",
+  remark: "Very limited"
+}, {
+  sub: "BE1",
+  level: "BE",
+  min: 11,
+  max: 20,
+  points: 2,
+  band: "Below Expectations 1",
+  remark: "Poor performance"
+}, {
+  sub: "BE2",
+  level: "BE",
+  min: 1,
+  max: 10,
+  points: 1,
+  band: "Below Expectations 2",
+  remark: "Extremely weak"
+}];
+const SUBJECTS = ["MATH", "ENG", "KISW", "SCIENCE", "PRETECH", "AGRIC", "SOCIAL", "CRE", "C/A"];
+const TERMS = ["Mid Term 1", "End Term 1", "Mid Term 2", "End Term 2", "Mid Term 3", "End Term 3"];
+const YEARS = ["2024", "2025", "2026", "2027", "2028", "2029", "2030", "2031", "2032"];
+function getGrade(score) {
+  if (score === "" || score === null || score === undefined) return null;
+  const raw = Number(score);
+  if (isNaN(raw)) return null;
+  // Round first — band ranges are whole-number percentages, but averages
+  // are often fractional (e.g. 57.5%), which would otherwise fall through
+  // the gap between two bands (ME2 max 57 / ME1 min 58) and show nothing.
+  const s = Math.round(raw);
+  if (s <= 0) return GRADES[7];
+  if (s >= 100) return GRADES[0];
+  for (const g of GRADES) if (s >= g.min && s <= g.max) return g;
+  return null;
+}
+// Encourages the learner to aim above the next better CBC band in the next
+// assessment. GRADES is ordered best→worst, so the next better band sits at
+// index-1. EE1 (the top band) instead gets a "keep it up" message.
+function encourageRemark(subCode) {
+  const idx = GRADES.findIndex(g => g.sub === subCode);
+  if (idx < 0) return "–";
+  if (idx === 0) return "Excellent! Keep up this outstanding performance.";
+  const better = GRADES[idx - 1].sub;
+  return `Aim to surpass ${better} in the next assessment.`;
+}
+function calcStats(scores) {
+  const vals = SUBJECTS.map(s => Number(scores[s])).filter(v => !isNaN(v) && v > 0);
+  const total = vals.reduce((a, b) => a + b, 0);
+  const points = SUBJECTS.map(s => getGrade(scores[s])?.points || 0).reduce((a, b) => a + b, 0);
+  const avg = vals.length ? (total / vals.length).toFixed(2) : "0.00";
+  const ptAvg = SUBJECTS.length ? points / SUBJECTS.length : 0;
+  let level = "BE";
+  if (ptAvg >= 7.5) level = "EE";else if (ptAvg >= 5.5) level = "ME";else if (ptAvg >= 3.0) level = "AE";
+  return {
+    total,
+    points,
+    avg,
+    level
+  };
+}
+function calcSubjectMeans(rankedList) {
+  const means = {};
+  SUBJECTS.forEach(sub => {
+    const vals = rankedList.map(l => Number(l.scores[sub])).filter(v => !isNaN(v) && v > 0);
+    means[sub] = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(2) : "–";
+  });
+  const allAvgs = rankedList.filter(l => l.total > 0).map(l => parseFloat(l.avg));
+  means["_classMean"] = allAvgs.length ? (allAvgs.reduce((a, b) => a + b, 0) / allAvgs.length).toFixed(2) : "–";
+  // Mean total marks expressed as a fraction of the maximum possible total
+  // (sum of every learner's overall total, divided by number of learners,
+  // shown like "370/900").
+  const allTotals = rankedList.filter(l => l.total > 0).map(l => l.total);
+  const maxTotal = SUBJECTS.length * 100;
+  means["_meanTotal"] = allTotals.length ? Math.round(allTotals.reduce((a, b) => a + b, 0) / allTotals.length) : 0;
+  means["_maxTotal"] = maxTotal;
+  return means;
+}
+
+// ─── INITIAL LEARNER DATA ─────────────────────────────────────────────────────
+const INITIAL_LEARNERS = {
+  "7": {
+    "": [{
+      name: "RUTH WANGARI"
+    }, {
+      name: "CHARLES MAINA"
+    }, {
+      name: "ANDREW KAHORA"
+    }, {
+      name: "MARY WAITHERA"
+    }, {
+      name: "JOHN NDIRANGU"
+    }, {
+      name: "FAITH WANJIKU"
+    }, {
+      name: "JANE WACHUKA"
+    }, {
+      name: "BENJAMIN BIU"
+    }, {
+      name: "FLORINA NDUKU"
+    }, {
+      name: "CECILIA MUGURE"
+    }, {
+      name: "PETER KUNGU"
+    }, {
+      name: "JOHN MARU"
+    }, {
+      name: "JAMES KIMUHU"
+    }, {
+      name: "BRIAN GITUNDU"
+    }, {
+      name: "HADASSAH WAITHERA"
+    }, {
+      name: "CYNTHIA WANGARI"
+    }, {
+      name: "JOSEPH MWANGI"
+    }, {
+      name: "CASSIENNAH NJERI"
+    }, {
+      name: "JOHN KIMANI"
+    }, {
+      name: "IAN MUHUNGURA"
+    }, {
+      name: "TERESIAH WANGAR"
+    }, {
+      name: "MARYANN WAMBUI"
+    }, {
+      name: "PETER MWANGI KI"
+    }, {
+      name: "LUCY WANJIKU"
+    }, {
+      name: "GLADYS MWIHAKI"
+    }, {
+      name: "PETER MWANGI KAMAU"
+    }, {
+      name: "JOSEPH NJENGA"
+    }, {
+      name: "RUTH WAMBUI"
+    }, {
+      name: "JANE WANJIRU"
+    }, {
+      name: "SALOME MWENDE"
+    }, {
+      name: "PAUL NDUNGU"
+    }, {
+      name: "RUTH WANJIRU"
+    }, {
+      name: "VIVIAN WAMBUI"
+    }, {
+      name: "ALEX WAINAINA"
+    }, {
+      name: "KENNEDY MAINA"
+    }, {
+      name: "FRANCIS MWANGI"
+    }, {
+      name: "HANNAH NJAMBI"
+    }, {
+      name: "ELSIE WAMBUI"
+    }, {
+      name: "ESTON KAMAU"
+    }, {
+      name: "MERCY NJAMBI"
+    }, {
+      name: "JANE WAIRIMU"
+    }, {
+      name: "JAMES GICHURU"
+    }, {
+      name: "PETER KARANJA"
+    }, {
+      name: "JAMES MWAURA"
+    }, {
+      name: "SANDRA MWIHAKI"
+    }, {
+      name: "MERCY NJERI"
+    }, {
+      name: "EUNICE WAMBUGW"
+    }, {
+      name: "CATHERINE WANJIK"
+    }, {
+      name: "BRIAN NDUNGU"
+    }, {
+      name: "PETER MBUGUA"
+    }, {
+      name: "ROSE WANJIRU"
+    }, {
+      name: "ANTHONY NJOROGE"
+    }, {
+      name: "PETER NJAU"
+    }, {
+      name: "JOHN GACHUIRI"
+    }]
+  },
+  "8": {
+    "East": [{
+      name: "NAOMI NJERI"
+    }, {
+      name: "ESTHER MUTHONI"
+    }, {
+      name: "DAVID MUIRURI"
+    }, {
+      name: "LINET WAIRIMU"
+    }, {
+      name: "MARYAGNESS W"
+    }, {
+      name: "JOY MURUGI"
+    }, {
+      name: "RUTH WANJIRU"
+    }, {
+      name: "ANN WAMBOI"
+    }, {
+      name: "JOY NYAMBURA"
+    }, {
+      name: "JOYLINE GATHIRA"
+    }, {
+      name: "FAITH NYOKABI"
+    }, {
+      name: "FAITH WAIRIMU"
+    }, {
+      name: "MARY WANJIKU"
+    }, {
+      name: "ANNITA WANJIKU"
+    }, {
+      name: "ESTHER NJERI"
+    }, {
+      name: "VICTOR KIMANI"
+    }, {
+      name: "JOSEPH WATHIGO"
+    }, {
+      name: "SUSAN NJAMBI"
+    }, {
+      name: "ELIZABETH NJOKI"
+    }, {
+      name: "ELIZABETH WAIRIM"
+    }, {
+      name: "JOSEPH NGUGI"
+    }, {
+      name: "IAN GIKONYO"
+    }, {
+      name: "IAN WAINAINA"
+    }, {
+      name: "ROSEMARY WAIRIM"
+    }, {
+      name: "SAMUEL MBURU"
+    }, {
+      name: "GLADYS WANGOI"
+    }, {
+      name: "BRIAN NJUGUNA"
+    }, {
+      name: "STEPHEN NJUGUNA"
+    }, {
+      name: "GWANDARU PETER"
+    }, {
+      name: "SAMUEL KAMAU"
+    }, {
+      name: "STEPHEN WAINAINA"
+    }, {
+      name: "TAQRIS NJENGA"
+    }],
+    "West": [{
+      name: "LUCY NJERI"
+    }, {
+      name: "JANEBLESS WAMBUI"
+    }, {
+      name: "ANGELA MUGOTHO"
+    }, {
+      name: "MIRIAM WAMBOI"
+    }, {
+      name: "JOAN NJERI W"
+    }, {
+      name: "LAUGHTER KAHIGA"
+    }, {
+      name: "STANLEY NDUNGU"
+    }, {
+      name: "ROSE NJERI"
+    }, {
+      name: "JOAN WANGARI"
+    }, {
+      name: "BLESSING MUTHONI"
+    }, {
+      name: "MILLICENT WANJIR"
+    }, {
+      name: "LUCY WAIRIMU"
+    }, {
+      name: "MONICA MUTHONI"
+    }, {
+      name: "DORCAS WANJA"
+    }, {
+      name: "IMMACULATE W"
+    }, {
+      name: "JAMES MURIGU"
+    }, {
+      name: "JOSEPH WAINAINA"
+    }, {
+      name: "SUSAN WAIRIMU"
+    }, {
+      name: "CECILIA MUGURE"
+    }, {
+      name: "ECCRAH WANGARI"
+    }, {
+      name: "GLADYS MBATIA"
+    }, {
+      name: "JAMES KIMANI"
+    }, {
+      name: "MARY WAIRIMU"
+    }, {
+      name: "JANE WANJIRU K"
+    }, {
+      name: "ALICE WANJIRU"
+    }, {
+      name: "JANE WANJIRU W"
+    }, {
+      name: "DAVID KIRAGU"
+    }, {
+      name: "BONIFACE KARANJA"
+    }, {
+      name: "KELVIN NJENGA"
+    }, {
+      name: "DENNIS MWAURA"
+    }]
+  },
+  "9": {
+    "": [{
+      name: "PETER MUNYAKA"
+    }, {
+      name: "RACHAEL WAMBUI"
+    }, {
+      name: "RYAN GITAU"
+    }, {
+      name: "ESTHER WANJIRU"
+    }, {
+      name: "RUTH WACUKA W"
+    }, {
+      name: "STACY NJAMBI"
+    }, {
+      name: "PAULINE WANGARI"
+    }, {
+      name: "CECILIA WANJIKU"
+    }, {
+      name: "LUCY WANJERI"
+    }, {
+      name: "DESMOND ERAPA"
+    }, {
+      name: "ANN MUKAMI"
+    }, {
+      name: "SAMWEL KIARIE"
+    }, {
+      name: "ELIZABETH NJOKI"
+    }, {
+      name: "SAMUEL KABURI"
+    }, {
+      name: "DANSON MURAGE"
+    }, {
+      name: "VICTOR KAHIHIA"
+    }, {
+      name: "NAOMI WANJIRU"
+    }, {
+      name: "GRACE WANJIRU"
+    }, {
+      name: "PAUL THUO"
+    }, {
+      name: "CECILIA KABUCHO"
+    }, {
+      name: "JOSEPH GATHIRI"
+    }, {
+      name: "ANDY MUTEMI"
+    }, {
+      name: "ABIGAEL NYAMBURA"
+    }, {
+      name: "MARY WARUIRU"
+    }, {
+      name: "ERNEST MUNIU"
+    }, {
+      name: "FLORENCE WAIRIMU"
+    }, {
+      name: "GRACE WAIRIMU"
+    }, {
+      name: "PETER KINYANJUI"
+    }, {
+      name: "ANN WANJIKU"
+    }, {
+      name: "JOSEPH MWANGI"
+    }, {
+      name: "DANIEL KANGETHE"
+    }, {
+      name: "WILSON KIMANI"
+    }, {
+      name: "EVALYNE SINTOIYA"
+    }, {
+      name: "BETH WAITHERA"
+    }, {
+      name: "ROSE NJERI"
+    }, {
+      name: "BRIAN NJOROGE"
+    }, {
+      name: "JOSEPH NDUNGU"
+    }, {
+      name: "ALICE NDUTA"
+    }, {
+      name: "PETER MUCHOKI"
+    }, {
+      name: "STEPHEN KAMAU"
+    }, {
+      name: "ALEX NJENGA"
+    }, {
+      name: "ANTHONY WAITHAK"
+    }, {
+      name: "TERESIAH MUTHONI"
+    }, {
+      name: "JANE WANJIKU"
+    }, {
+      name: "PAUL KANYURU"
+    }, {
+      name: "DAVID KIMANI"
+    }, {
+      name: "MARY WAITHERA"
+    }, {
+      name: "JAMES MWANGI"
+    }, {
+      name: "KENNEDY MAINA"
+    }, {
+      name: "SAMUEL KAMAU"
+    }, {
+      name: "RUTH WAGIKUYU"
+    }, {
+      name: "KEVIN MUINAMIA"
+    }]
+  }
+};
+const SEED_TERM = "Mid Term 2";
+const SEED_YEAR = "2026";
+const CLASS_TEACHERS = {
+  "7_none": "Zipporah Kiarie",
+  "8_East": "Mr Benson",
+  "8_West": "Mr Koech",
+  "9_none": "Md Rosebella"
+};
+
+// ─── YEAR ADVANCEMENT HELPERS ────────────────────────────────────────────────
+// Key to store the advancement config for a given year
+function advancementKey(toYear) {
+  return `sision_advancement_${toYear}`;
+}
+// Key to track whether a year has been set up
+function yearSetupKey(toYear) {
+  return `sision_year_setup_done_${toYear}`;
+}
+async function isYearSetupDone(toYear) {
+  try {
+    return !!(await loadShared(yearSetupKey(toYear), null));
+  } catch {
+    return false;
+  }
+}
+async function markYearSetupDone(toYear, cfg) {
+  await saveShared(yearSetupKey(toYear), cfg);
+}
+
+// ─── YEAR ADVANCEMENT WIZARD MODAL ───────────────────────────────────────────
+function YearAdvancementWizard({
+  fromYear,
+  toYear,
+  onDone,
+  onSkip
+}) {
+  // Step 1: configure what happens to each grade
+  // Step 2: register new Grade 7 learners
+  // Step 3: confirm and execute
+
+  const [step, setStep] = useState(1);
+
+  // Grade 8 → 9 transition mode
+  const [grade8to9Mode, setGrade8to9Mode] = useState("single"); // "single" or "split"
+  const [grade9East_teacher, setGrade9EastTeacher] = useState("");
+  const [grade9West_teacher, setGrade9WestTeacher] = useState("");
+  const [grade9Single_teacher, setGrade9SingleTeacher] = useState("");
+
+  // Grade 7 → 8 transition mode (existing 7 was single; they move to 8)
+  const [grade7to8Mode, setGrade7to8Mode] = useState("split"); // "single" or "split"
+  const [grade8East_teacher, setGrade8EastTeacher] = useState("");
+  const [grade8West_teacher, setGrade8WestTeacher] = useState("");
+  const [grade8Single_teacher, setGrade8SingleTeacher] = useState("");
+  // If split, which learners go East vs West (drag/select style — simple toggle UI)
+  const [existingGr7Learners, setExistingGr7Learners] = useState(null);
+  const [grade8StreamAssign, setGrade8StreamAssign] = useState({}); // name -> "East"|"West"
+
+  // New Grade 7 registration
+  const [newGr7Teacher, setNewGr7Teacher] = useState("");
+  const [newGr7Mode, setNewGr7Mode] = useState("single"); // "single" or "split"
+  const [newGr7EastTeacher, setNewGr7EastTeacher] = useState("");
+  const [newGr7WestTeacher, setNewGr7WestTeacher] = useState("");
+  const [newGr7Learners, setNewGr7Learners] = useState([]); // [{name, stream}]
+  const [newLearnerName, setNewLearnerName] = useState("");
+  const [newLearnerStream, setNewLearnerStream] = useState("East");
+  const [applying, setApplying] = useState(false);
+  const [done, setDone] = useState(false);
+
+  // Load existing Grade 7 learners on mount
+  useState(() => {
+    (async () => {
+      const lk = learnersKey("7", "");
+      const stored = await loadShared(lk, null);
+      const base = stored || INITIAL_LEARNERS["7"][""] || [];
+      const names = base.map(l => l.name || l);
+      setExistingGr7Learners(names);
+      // default: all East
+      const assign = {};
+      names.forEach(n => assign[n] = "East");
+      setGrade8StreamAssign(assign);
+    })();
+  }, []);
+  function toggleAssign(name) {
+    setGrade8StreamAssign(prev => ({
+      ...prev,
+      [name]: prev[name] === "East" ? "West" : "East"
+    }));
+  }
+  function addNewLearner() {
+    const n = newLearnerName.trim().toUpperCase();
+    if (!n) return;
+    if (newGr7Learners.find(l => l.name === n)) return;
+    setNewGr7Learners(prev => [...prev, {
+      name: n,
+      stream: newGr7Mode === "split" ? newLearnerStream : ""
+    }]);
+    setNewLearnerName("");
+  }
+  function removeNewLearner(name) {
+    setNewGr7Learners(prev => prev.filter(l => l.name !== name));
+  }
+  async function applyAdvancement() {
+    setApplying(true);
+    try {
+      // ── 1. Grade 9 → EXIT (do nothing — they've left the school) ──────────
+      // Just clear their learner roster so they don't appear
+      await saveShared(learnersKey("9", ""), []);
+
+      // ── 2. Grade 8 (East+West) → Grade 9 ─────────────────────────────────
+      const eastStored = await loadShared(learnersKey("8", "East"), null);
+      const westStored = await loadShared(learnersKey("8", "West"), null);
+      const eastBase = eastStored || INITIAL_LEARNERS["8"]["East"] || [];
+      const westBase = westStored || INITIAL_LEARNERS["8"]["West"] || [];
+      const all8 = [...eastBase.map(l => ({
+        name: l.name
+      })), ...westBase.map(l => ({
+        name: l.name
+      }))];
+      if (grade8to9Mode === "single") {
+        await saveShared(learnersKey("9", ""), all8.map(l => ({
+          name: l.name
+        })));
+        await saveShared(`sision_teacher_9_none_${toYear}`, grade9Single_teacher);
+      } else {
+        // split: East → East, West → West into Grade 9
+        await saveShared(learnersKey("9", "East"), eastBase.map(l => ({
+          name: l.name
+        })));
+        await saveShared(learnersKey("9", "West"), westBase.map(l => ({
+          name: l.name
+        })));
+        await saveShared(`sision_teacher_9_East_${toYear}`, grade9East_teacher);
+        await saveShared(`sision_teacher_9_West_${toYear}`, grade9West_teacher);
+      }
+      // Store grade9 advancement mode
+      await saveShared(`sision_grade9_mode_${toYear}`, grade8to9Mode);
+
+      // ── 3. Grade 7 → Grade 8 ─────────────────────────────────────────────
+      const gr7stored = await loadShared(learnersKey("7", ""), null);
+      const gr7base = gr7stored || INITIAL_LEARNERS["7"][""] || [];
+      const gr7names = gr7base.map(l => l.name || l);
+      if (grade7to8Mode === "single") {
+        await saveShared(learnersKey("8", "East"), []);
+        await saveShared(learnersKey("8", "West"), []);
+        await saveShared(learnersKey("8", ""), gr7names.map(n => ({
+          name: n
+        })));
+        await saveShared(`sision_teacher_8_none_${toYear}`, grade8Single_teacher);
+      } else {
+        const eastList = gr7names.filter(n => grade8StreamAssign[n] === "East");
+        const westList = gr7names.filter(n => grade8StreamAssign[n] === "West");
+        await saveShared(learnersKey("8", "East"), eastList.map(n => ({
+          name: n
+        })));
+        await saveShared(learnersKey("8", "West"), westList.map(n => ({
+          name: n
+        })));
+        await saveShared(learnersKey("8", ""), []);
+        await saveShared(`sision_teacher_8_East_${toYear}`, grade8East_teacher);
+        await saveShared(`sision_teacher_8_West_${toYear}`, grade8West_teacher);
+      }
+      await saveShared(`sision_grade8_mode_${toYear}`, grade7to8Mode);
+
+      // ── 4. Register new Grade 7 ───────────────────────────────────────────
+      if (newGr7Mode === "single") {
+        await saveShared(learnersKey("7", ""), newGr7Learners.map(l => ({
+          name: l.name
+        })));
+        await saveShared(`sision_teacher_7_none_${toYear}`, newGr7Teacher);
+      } else {
+        const e7 = newGr7Learners.filter(l => l.stream === "East");
+        const w7 = newGr7Learners.filter(l => l.stream === "West");
+        await saveShared(learnersKey("7", "East"), e7.map(l => ({
+          name: l.name
+        })));
+        await saveShared(learnersKey("7", "West"), w7.map(l => ({
+          name: l.name
+        })));
+        await saveShared(learnersKey("7", ""), []);
+        await saveShared(`sision_teacher_7_East_${toYear}`, newGr7EastTeacher);
+        await saveShared(`sision_teacher_7_West_${toYear}`, newGr7WestTeacher);
+      }
+      await saveShared(`sision_grade7_mode_${toYear}`, newGr7Mode);
+      await markYearSetupDone(toYear, {
+        grade8to9Mode,
+        grade7to8Mode,
+        newGr7Mode
+      });
+      setDone(true);
+    } finally {
+      setApplying(false);
+    }
+  }
+  const wizardBox = {
+    position: "fixed",
+    inset: 0,
+    background: "rgba(0,0,0,0.6)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 1000
+  };
+  const box = {
+    background: "#fff",
+    borderRadius: 14,
+    padding: 28,
+    maxWidth: 680,
+    width: "95%",
+    maxHeight: "90vh",
+    overflowY: "auto",
+    boxShadow: "0 8px 40px rgba(0,0,0,0.25)"
+  };
+  const h2 = {
+    fontWeight: 900,
+    fontSize: 18,
+    borderBottom: "3px solid #000",
+    paddingBottom: 8,
+    marginBottom: 16
+  };
+  const sectionH = {
+    fontWeight: 800,
+    fontSize: 14,
+    color: "#000",
+    margin: "16px 0 8px",
+    borderLeft: "4px solid #000",
+    paddingLeft: 8
+  };
+  const radioRow = {
+    display: "flex",
+    gap: 14,
+    alignItems: "center",
+    margin: "8px 0"
+  };
+  const inp = {
+    padding: "8px 10px",
+    border: "1.5px solid #bbb",
+    borderRadius: 6,
+    fontSize: 13,
+    width: "100%"
+  };
+  const btn = {
+    background: "#000",
+    color: "#fff",
+    border: "none",
+    borderRadius: 7,
+    padding: "10px 22px",
+    cursor: "pointer",
+    fontSize: 14,
+    fontWeight: 700
+  };
+  const ghost = {
+    background: "#fff",
+    color: "#000",
+    border: "1.5px solid #888",
+    borderRadius: 7,
+    padding: "9px 18px",
+    cursor: "pointer",
+    fontSize: 13,
+    fontWeight: 700
+  };
+  const tag = stream => ({
+    display: "inline-block",
+    padding: "2px 10px",
+    borderRadius: 12,
+    fontSize: 11,
+    fontWeight: 700,
+    background: stream === "East" ? "#dbeafe" : "#fce7f3",
+    color: stream === "East" ? "#1d4ed8" : "#be185d",
+    marginLeft: 6
+  });
+  if (done) return /*#__PURE__*/React.createElement("div", {
+    style: wizardBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...box,
+      textAlign: "center"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 40,
+      marginBottom: 12
+    }
+  }, "✅"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 900,
+      fontSize: 18,
+      marginBottom: 8
+    }
+  }, "Year ", toYear, " Set Up Successfully!"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: "#555",
+      fontSize: 13,
+      marginBottom: 20
+    }
+  }, "Grades have been advanced. No previous marks were carried over — each class starts fresh for ", toYear, "."), /*#__PURE__*/React.createElement("button", {
+    style: btn,
+    onClick: onDone
+  }, "Continue to ", toYear, " →")));
+  return /*#__PURE__*/React.createElement("div", {
+    style: wizardBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: box
+  }, /*#__PURE__*/React.createElement("div", {
+    style: h2
+  }, "🎓 Year Advancement Wizard: ", fromYear, " → ", toYear), /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "#555",
+      marginTop: -8,
+      marginBottom: 16
+    }
+  }, "This wizard promotes each class to the next grade. No marks from ", fromYear, " will carry forward — each class starts with a clean register for ", toYear, "."), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 0,
+      marginBottom: 20,
+      borderRadius: 8,
+      overflow: "hidden",
+      border: "1.5px solid #ddd"
+    }
+  }, ["1. Grade 9 Exit", "2. Gr 7→8", "3. New Grade 7", "4. Confirm"].map((s, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    style: {
+      flex: 1,
+      padding: "8px 4px",
+      textAlign: "center",
+      fontSize: 11,
+      fontWeight: step === i + 1 ? 800 : 600,
+      background: step === i + 1 ? "#000" : step > i + 1 ? "#555" : "#f5f5f5",
+      color: step >= i + 1 ? "#fff" : "#888",
+      borderRight: i < 3 ? "1px solid #ddd" : "none"
+    }
+  }, s))), step === 1 && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "#fff3cd",
+      border: "1px solid #ffc107",
+      borderRadius: 8,
+      padding: "10px 14px",
+      marginBottom: 16,
+      fontSize: 12
+    }
+  }, "⚠️ ", /*#__PURE__*/React.createElement("b", null, "Grade 9 (", fromYear, ")"), " has completed their Junior Secondary journey and ", /*#__PURE__*/React.createElement("b", null, "exits the school"), ". Their roster will be cleared."), /*#__PURE__*/React.createElement("div", {
+    style: sectionH
+  }, "Current Grade 8 (East + West) → Grade 9 in ", toYear), /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "#555",
+      marginBottom: 10
+    }
+  }, "How should the current Grade 8 (East & West) transition into Grade 9?"), /*#__PURE__*/React.createElement("div", {
+    style: radioRow
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      cursor: "pointer",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "radio",
+    name: "g8to9",
+    checked: grade8to9Mode === "single",
+    onChange: () => setGrade8to9Mode("single")
+  }), /*#__PURE__*/React.createElement("b", null, "Merge into one class"), " — Grade 9 (single stream)")), /*#__PURE__*/React.createElement("div", {
+    style: radioRow
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      cursor: "pointer",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "radio",
+    name: "g8to9",
+    checked: grade8to9Mode === "split",
+    onChange: () => setGrade8to9Mode("split")
+  }), /*#__PURE__*/React.createElement("b", null, "Keep two streams"), " — Grade 9 East & Grade 9 West")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 14
+    }
+  }, grade8to9Mode === "single" ? /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 9 Class Teacher (", toYear, ")"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: grade9Single_teacher,
+    onChange: e => setGrade9SingleTeacher(e.target.value),
+    placeholder: "e.g. Ms. Rosebella"
+  })) : /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "1fr 1fr",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 9 East Teacher"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: grade9East_teacher,
+    onChange: e => setGrade9EastTeacher(e.target.value),
+    placeholder: "e.g. Mr. Benson"
+  })), /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 9 West Teacher"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: grade9West_teacher,
+    onChange: e => setGrade9WestTeacher(e.target.value),
+    placeholder: "e.g. Mr. Koech"
+  })))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      justifyContent: "flex-end",
+      gap: 10,
+      marginTop: 20
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    style: ghost,
+    onClick: onSkip
+  }, "Skip (Do Later)"), /*#__PURE__*/React.createElement("button", {
+    style: btn,
+    onClick: () => setStep(2)
+  }, "Next →"))), step === 2 && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: sectionH
+  }, "Current Grade 7 → Grade 8 in ", toYear), /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "#555",
+      marginBottom: 10
+    }
+  }, "The current Grade 7 class moves up to Grade 8. Choose whether they form one class or split into East & West."), /*#__PURE__*/React.createElement("div", {
+    style: radioRow
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      cursor: "pointer",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "radio",
+    name: "g7to8",
+    checked: grade7to8Mode === "split",
+    onChange: () => setGrade7to8Mode("split")
+  }), /*#__PURE__*/React.createElement("b", null, "Split into East & West"))), /*#__PURE__*/React.createElement("div", {
+    style: radioRow
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      cursor: "pointer",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "radio",
+    name: "g7to8",
+    checked: grade7to8Mode === "single",
+    onChange: () => setGrade7to8Mode("single")
+  }), /*#__PURE__*/React.createElement("b", null, "Keep as one class"), " — Grade 8 (single stream)")), grade7to8Mode === "split" && existingGr7Learners && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: "#555",
+      marginBottom: 8
+    }
+  }, "Click a learner's name to toggle their stream assignment (East / West):"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexWrap: "wrap",
+      marginBottom: 10
+    }
+  }, existingGr7Learners.map(name => /*#__PURE__*/React.createElement("button", {
+    key: name,
+    onClick: () => toggleAssign(name),
+    style: {
+      border: "1.5px solid #ddd",
+      borderRadius: 20,
+      padding: "4px 10px",
+      cursor: "pointer",
+      fontSize: 11,
+      background: grade8StreamAssign[name] === "East" ? "#dbeafe" : "#fce7f3",
+      color: grade8StreamAssign[name] === "East" ? "#1d4ed8" : "#be185d",
+      fontWeight: 700
+    }
+  }, name, " ", /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 10
+    }
+  }, "(", grade8StreamAssign[name], ")")))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "#888",
+      marginBottom: 12
+    }
+  }, "East: ", /*#__PURE__*/React.createElement("b", null, existingGr7Learners.filter(n => grade8StreamAssign[n] === "East").length), " \xA0·\xA0 West: ", /*#__PURE__*/React.createElement("b", null, existingGr7Learners.filter(n => grade8StreamAssign[n] === "West").length)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "1fr 1fr",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 8 East Teacher"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: grade8East_teacher,
+    onChange: e => setGrade8EastTeacher(e.target.value),
+    placeholder: "e.g. Mr. Benson"
+  })), /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 8 West Teacher"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: grade8West_teacher,
+    onChange: e => setGrade8WestTeacher(e.target.value),
+    placeholder: "e.g. Mr. Koech"
+  })))), grade7to8Mode === "single" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 8 Class Teacher (", toYear, ")"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: grade8Single_teacher,
+    onChange: e => setGrade8SingleTeacher(e.target.value),
+    placeholder: "e.g. Zipporah Kiarie"
+  }))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: 10,
+      marginTop: 20
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    style: ghost,
+    onClick: () => setStep(1)
+  }, "← Back"), /*#__PURE__*/React.createElement("button", {
+    style: btn,
+    onClick: () => setStep(3)
+  }, "Next →"))), step === 3 && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: sectionH
+  }, "Register New Grade 7 for ", toYear), /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "#555",
+      marginBottom: 10
+    }
+  }, "These are new students joining the school as Grade 7. Register their class structure, teacher(s) and learner names."), /*#__PURE__*/React.createElement("div", {
+    style: radioRow
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      cursor: "pointer",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "radio",
+    name: "newgr7mode",
+    checked: newGr7Mode === "single",
+    onChange: () => setNewGr7Mode("single")
+  }), /*#__PURE__*/React.createElement("b", null, "Single class"), " — Grade 7")), /*#__PURE__*/React.createElement("div", {
+    style: radioRow
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      cursor: "pointer",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "radio",
+    name: "newgr7mode",
+    checked: newGr7Mode === "split",
+    onChange: () => setNewGr7Mode("split")
+  }), /*#__PURE__*/React.createElement("b", null, "Two classes"), " — Grade 7 East & Grade 7 West")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 12,
+      marginBottom: 14
+    }
+  }, newGr7Mode === "single" ? /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 7 Class Teacher"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: newGr7Teacher,
+    onChange: e => setNewGr7Teacher(e.target.value),
+    placeholder: "e.g. Ms. Jane"
+  })) : /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "grid",
+      gridTemplateColumns: "1fr 1fr",
+      gap: 12
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 7 East Teacher"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: newGr7EastTeacher,
+    onChange: e => setNewGr7EastTeacher(e.target.value),
+    placeholder: "e.g. Ms. Jane"
+  })), /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...M.label,
+      fontSize: 11
+    }
+  }, "Grade 7 West Teacher"), /*#__PURE__*/React.createElement("input", {
+    style: inp,
+    value: newGr7WestTeacher,
+    onChange: e => setNewGr7WestTeacher(e.target.value),
+    placeholder: "e.g. Mr. Peter"
+  })))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      border: "1.5px solid #e0e0e0",
+      borderRadius: 8,
+      padding: 14,
+      marginBottom: 14
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 700,
+      fontSize: 12,
+      marginBottom: 8,
+      color: "#333"
+    }
+  }, "ADD LEARNERS"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      marginBottom: 10,
+      flexWrap: "wrap"
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    style: {
+      ...inp,
+      flex: 2,
+      minWidth: 180
+    },
+    value: newLearnerName,
+    onChange: e => setNewLearnerName(e.target.value.toUpperCase()),
+    onKeyDown: e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addNewLearner();
+      }
+    },
+    placeholder: "Full name e.g. JANE WANJIKU"
+  }), newGr7Mode === "split" && /*#__PURE__*/React.createElement("select", {
+    style: {
+      ...inp,
+      flex: 1,
+      minWidth: 100
+    },
+    value: newLearnerStream,
+    onChange: e => setNewLearnerStream(e.target.value)
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "East"
+  }, "East"), /*#__PURE__*/React.createElement("option", {
+    value: "West"
+  }, "West")), /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...btn,
+      padding: "8px 16px"
+    },
+    onClick: addNewLearner
+  }, "+ Add")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 5,
+      flexWrap: "wrap",
+      minHeight: 32
+    }
+  }, newGr7Learners.length === 0 && /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "#aaa",
+      fontSize: 12
+    }
+  }, "No learners added yet."), newGr7Learners.map((l, i) => /*#__PURE__*/React.createElement("span", {
+    key: i,
+    style: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: 5,
+      padding: "4px 8px",
+      borderRadius: 16,
+      fontSize: 11,
+      fontWeight: 700,
+      background: l.stream === "East" ? "#dbeafe" : l.stream === "West" ? "#fce7f3" : "#f3f4f6",
+      color: l.stream === "East" ? "#1d4ed8" : l.stream === "West" ? "#be185d" : "#374151"
+    }
+  }, l.name, l.stream ? /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 10,
+      opacity: 0.8
+    }
+  }, " (", l.stream, ")") : null, /*#__PURE__*/React.createElement("button", {
+    onClick: () => removeNewLearner(l.name),
+    style: {
+      background: "none",
+      border: "none",
+      cursor: "pointer",
+      fontSize: 12,
+      color: "#888",
+      padding: 0,
+      lineHeight: 1
+    }
+  }, "×")))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      color: "#888",
+      marginTop: 8
+    }
+  }, newGr7Mode === "split" ? /*#__PURE__*/React.createElement(React.Fragment, null, "East: ", /*#__PURE__*/React.createElement("b", null, newGr7Learners.filter(l => l.stream === "East").length), " · West: ", /*#__PURE__*/React.createElement("b", null, newGr7Learners.filter(l => l.stream === "West").length)) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("b", null, newGr7Learners.length), " learner(s) registered"), newGr7Learners.length === 0 && /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "#b94a2c"
+    }
+  }, " — You can add learners now or later via the + Learner button in the results page."))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: 10,
+      marginTop: 4
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    style: ghost,
+    onClick: () => setStep(2)
+  }, "← Back"), /*#__PURE__*/React.createElement("button", {
+    style: btn,
+    onClick: () => setStep(4)
+  }, "Next →"))), step === 4 && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: sectionH
+  }, "Confirm Advancement"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "#f0fdf4",
+      border: "1px solid #86efac",
+      borderRadius: 8,
+      padding: 14,
+      fontSize: 12,
+      marginBottom: 14
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 800,
+      marginBottom: 8
+    }
+  }, "Summary of changes for ", toYear, ":"), /*#__PURE__*/React.createElement("ul", {
+    style: {
+      margin: 0,
+      paddingLeft: 18,
+      lineHeight: 2
+    }
+  }, /*#__PURE__*/React.createElement("li", null, /*#__PURE__*/React.createElement("b", null, "Grade 9 (", fromYear, ")"), " → ", /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "#dc2626"
+    }
+  }, "Exits school")), /*#__PURE__*/React.createElement("li", null, /*#__PURE__*/React.createElement("b", null, "Grade 8 East + West"), " → Grade 9 ", grade8to9Mode === "single" ? "(merged as one class)" : "(East & West streams)", grade8to9Mode === "single" && grade9Single_teacher && /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "#555"
+    }
+  }, " · Teacher: ", grade9Single_teacher)), /*#__PURE__*/React.createElement("li", null, /*#__PURE__*/React.createElement("b", null, "Grade 7"), " → Grade 8 ", grade7to8Mode === "single" ? "(single class)" : "(split into East & West)", grade7to8Mode === "single" && grade8Single_teacher && /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "#555"
+    }
+  }, " · Teacher: ", grade8Single_teacher)), /*#__PURE__*/React.createElement("li", null, /*#__PURE__*/React.createElement("b", null, "New Grade 7"), ": ", newGr7Learners.length, " learner(s) registered ", newGr7Mode === "split" ? "(East & West)" : "(single class)", newGr7Mode === "single" && newGr7Teacher && /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: "#555"
+    }
+  }, " · Teacher: ", newGr7Teacher))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 10,
+      color: "#dc2626",
+      fontWeight: 700,
+      fontSize: 11
+    }
+  }, "⚠️ No marks from ", fromYear, " will carry over. Each class starts with a fresh register in ", toYear, ".")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: 10,
+      marginTop: 4
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    style: ghost,
+    onClick: () => setStep(3)
+  }, "← Back"), /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...btn,
+      background: applying ? "#555" : "#000"
+    },
+    onClick: applyAdvancement,
+    disabled: applying
+  }, applying ? "Applying changes…" : "✓ Apply & Set Up " + toYear)))));
+}
+const SEED_SCORES = {
+  "7": {
+    "": [{
+      name: "ALEX WAINAINA",
+      scores: {
+        "MATH": 11,
+        "ENG": 56,
+        "KISW": 61,
+        "SCIENCE": 29,
+        "PRETECH": 38,
+        "AGRIC": 24,
+        "SOCIAL": 32,
+        "CRE": 36,
+        "C/A": 60
+      }
+    }, {
+      name: "ANDREW KAHORA",
+      scores: {
+        "MATH": 28,
+        "ENG": 81,
+        "KISW": 72,
+        "SCIENCE": 56,
+        "PRETECH": 66,
+        "AGRIC": 51,
+        "SOCIAL": 63,
+        "CRE": 66,
+        "C/A": 92
+      }
+    }, {
+      name: "ANTHONY NJOROGE",
+      scores: {
+        "MATH": 9,
+        "ENG": 19,
+        "KISW": 43,
+        "SCIENCE": 25,
+        "PRETECH": 17,
+        "AGRIC": 14,
+        "SOCIAL": 10,
+        "CRE": 12,
+        "C/A": 20
+      }
+    }, {
+      name: "BENJAMIN BIU",
+      scores: {
+        "MATH": 27,
+        "ENG": 85,
+        "KISW": 79,
+        "SCIENCE": 55,
+        "PRETECH": 51,
+        "AGRIC": 40,
+        "SOCIAL": 57,
+        "CRE": 57,
+        "C/A": 70
+      }
+    }, {
+      name: "BRIAN GITUNDU",
+      scores: {
+        "MATH": 14,
+        "ENG": 87,
+        "KISW": 74,
+        "SCIENCE": 37,
+        "PRETECH": 53,
+        "AGRIC": 34,
+        "SOCIAL": 70,
+        "CRE": 56,
+        "C/A": 71
+      }
+    }, {
+      name: "BRIAN NDUNGU",
+      scores: {
+        "MATH": 8,
+        "ENG": 29,
+        "KISW": 37,
+        "SCIENCE": 33,
+        "PRETECH": 12,
+        "AGRIC": 17,
+        "SOCIAL": 16,
+        "CRE": 20,
+        "C/A": 20
+      }
+    }, {
+      name: "CASSIENNAH NJERI",
+      scores: {
+        "MATH": 20,
+        "ENG": 82,
+        "KISW": 75,
+        "SCIENCE": 43,
+        "PRETECH": 47,
+        "AGRIC": 39,
+        "SOCIAL": 35,
+        "CRE": 46,
+        "C/A": 71
+      }
+    }, {
+      name: "CATHERINE WANJIK",
+      scores: {
+        "MATH": 13,
+        "ENG": 27,
+        "KISW": 27,
+        "SCIENCE": 12,
+        "PRETECH": 16,
+        "AGRIC": 23,
+        "SOCIAL": 15,
+        "CRE": 33,
+        "C/A": 27
+      }
+    }, {
+      name: "CECILIA MUGURE",
+      scores: {
+        "MATH": 27,
+        "ENG": 78,
+        "KISW": 78,
+        "SCIENCE": 48,
+        "PRETECH": 52,
+        "AGRIC": 44,
+        "SOCIAL": 56,
+        "CRE": 57,
+        "C/A": 73
+      }
+    }, {
+      name: "CHARLES MAINA",
+      scores: {
+        "MATH": 28,
+        "ENG": 87,
+        "KISW": 68,
+        "SCIENCE": 54,
+        "PRETECH": 65,
+        "AGRIC": 46,
+        "SOCIAL": 83,
+        "CRE": 80,
+        "C/A": 81
+      }
+    }, {
+      name: "CYNTHIA WANGARI",
+      scores: {
+        "MATH": 14,
+        "ENG": 83,
+        "KISW": 74,
+        "SCIENCE": 41,
+        "PRETECH": 40,
+        "AGRIC": 37,
+        "SOCIAL": 44,
+        "CRE": 63,
+        "C/A": 77
+      }
+    }, {
+      name: "ELSIE WAMBUI",
+      scores: {
+        "MATH": 13,
+        "ENG": 39,
+        "KISW": 67,
+        "SCIENCE": 30,
+        "PRETECH": 34,
+        "AGRIC": 21,
+        "SOCIAL": 23,
+        "CRE": 40,
+        "C/A": 45
+      }
+    }, {
+      name: "ESTON KAMAU",
+      scores: {
+        "MATH": 8,
+        "ENG": 48,
+        "KISW": 56,
+        "SCIENCE": 17,
+        "PRETECH": 38,
+        "AGRIC": 19,
+        "SOCIAL": 18,
+        "CRE": 20,
+        "C/A": 48
+      }
+    }, {
+      name: "EUNICE WAMBUGW",
+      scores: {
+        "MATH": 4,
+        "ENG": 27,
+        "KISW": 29,
+        "SCIENCE": 22,
+        "PRETECH": 27,
+        "AGRIC": 23,
+        "SOCIAL": 20,
+        "CRE": 18,
+        "C/A": 28
+      }
+    }, {
+      name: "FAITH WANJIKU",
+      scores: {
+        "MATH": 38,
+        "ENG": 89,
+        "KISW": 73,
+        "SCIENCE": 53,
+        "PRETECH": 61,
+        "AGRIC": 43,
+        "SOCIAL": 56,
+        "CRE": 62,
+        "C/A": 82
+      }
+    }, {
+      name: "FLORINA NDUKU",
+      scores: {
+        "MATH": 22,
+        "ENG": 79,
+        "KISW": 75,
+        "SCIENCE": 51,
+        "PRETECH": 59,
+        "AGRIC": 44,
+        "SOCIAL": 55,
+        "CRE": 63,
+        "C/A": 73
+      }
+    }, {
+      name: "FRANCIS MWANGI",
+      scores: {
+        "MATH": 16,
+        "ENG": 34,
+        "KISW": 66,
+        "SCIENCE": 33,
+        "PRETECH": 36,
+        "AGRIC": 27,
+        "SOCIAL": 29,
+        "CRE": 23,
+        "C/A": 70
+      }
+    }, {
+      name: "GLADYS MWIHAKI",
+      scores: {
+        "MATH": 7,
+        "ENG": 78,
+        "KISW": 72,
+        "SCIENCE": 23,
+        "PRETECH": 38,
+        "AGRIC": 31,
+        "SOCIAL": 47,
+        "CRE": 42,
+        "C/A": 64
+      }
+    }, {
+      name: "HADASSAH WAITHERA",
+      scores: {
+        "MATH": 16,
+        "ENG": 79,
+        "KISW": 74,
+        "SCIENCE": 52,
+        "PRETECH": 49,
+        "AGRIC": 38,
+        "SOCIAL": 54,
+        "CRE": 60,
+        "C/A": 71
+      }
+    }, {
+      name: "HANNAH NJAMBI",
+      scores: {
+        "MATH": 8,
+        "ENG": 55,
+        "KISW": 61,
+        "SCIENCE": 28,
+        "PRETECH": 25,
+        "AGRIC": 30,
+        "SOCIAL": 31,
+        "CRE": 47,
+        "C/A": 45
+      }
+    }, {
+      name: "IAN MUHUNGURA",
+      scores: {
+        "MATH": 10,
+        "ENG": 72,
+        "KISW": 68,
+        "SCIENCE": 37,
+        "PRETECH": 47,
+        "AGRIC": 44,
+        "SOCIAL": 52,
+        "CRE": 51,
+        "C/A": 64
+      }
+    }, {
+      name: "JAMES GICHURU",
+      scores: {
+        "MATH": 1,
+        "ENG": 41,
+        "KISW": 53,
+        "SCIENCE": 27,
+        "PRETECH": 35,
+        "AGRIC": 23,
+        "SOCIAL": 26,
+        "CRE": 18,
+        "C/A": 28
+      }
+    }, {
+      name: "JAMES KIMUHU",
+      scores: {
+        "MATH": 28,
+        "ENG": 72,
+        "KISW": 72,
+        "SCIENCE": 44,
+        "PRETECH": 54,
+        "AGRIC": 56,
+        "SOCIAL": 46,
+        "CRE": 66,
+        "C/A": 64
+      }
+    }, {
+      name: "JAMES MWAURA",
+      scores: {
+        "MATH": 9,
+        "ENG": 32,
+        "KISW": 58,
+        "SCIENCE": 19,
+        "PRETECH": 24,
+        "AGRIC": 16,
+        "SOCIAL": 10,
+        "CRE": 15,
+        "C/A": 29
+      }
+    }, {
+      name: "JANE WACHUKA",
+      scores: {
+        "MATH": 26,
+        "ENG": 85,
+        "KISW": 78,
+        "SCIENCE": 43,
+        "PRETECH": 52,
+        "AGRIC": 45,
+        "SOCIAL": 60,
+        "CRE": 72,
+        "C/A": 80
+      }
+    }, {
+      name: "JANE WAIRIMU",
+      scores: {
+        "MATH": 9,
+        "ENG": 37,
+        "KISW": 60,
+        "SCIENCE": 19,
+        "PRETECH": 24,
+        "AGRIC": 20,
+        "SOCIAL": 29,
+        "CRE": 24,
+        "C/A": 31
+      }
+    }, {
+      name: "JANE WANJIRU",
+      scores: {
+        "MATH": 11,
+        "ENG": 70,
+        "KISW": 51,
+        "SCIENCE": 26,
+        "PRETECH": 39,
+        "AGRIC": 36,
+        "SOCIAL": 40,
+        "CRE": 57,
+        "C/A": 53
+      }
+    }, {
+      name: "JOHN GACHUIRI",
+      scores: {
+        "MATH": 3,
+        "ENG": 23,
+        "KISW": 20,
+        "SCIENCE": 18,
+        "PRETECH": 26,
+        "AGRIC": 10,
+        "SOCIAL": 11,
+        "CRE": 10,
+        "C/A": 16
+      }
+    }, {
+      name: "JOHN KIMANI",
+      scores: {
+        "MATH": 20,
+        "ENG": 72,
+        "KISW": 71,
+        "SCIENCE": 55,
+        "PRETECH": 52,
+        "AGRIC": 31,
+        "SOCIAL": 40,
+        "CRE": 40,
+        "C/A": 73
+      }
+    }, {
+      name: "JOHN MARU",
+      scores: {
+        "MATH": 38,
+        "ENG": 80,
+        "KISW": 75,
+        "SCIENCE": 41,
+        "PRETECH": 45,
+        "AGRIC": 44,
+        "SOCIAL": 44,
+        "CRE": 60,
+        "C/A": 81
+      }
+    }, {
+      name: "JOHN NDIRANGU",
+      scores: {
+        "MATH": 26,
+        "ENG": 82,
+        "KISW": 72,
+        "SCIENCE": 51,
+        "PRETECH": 54,
+        "AGRIC": 49,
+        "SOCIAL": 72,
+        "CRE": 65,
+        "C/A": 87
+      }
+    }, {
+      name: "JOSEPH MWANGI",
+      scores: {
+        "MATH": 26,
+        "ENG": 76,
+        "KISW": 72,
+        "SCIENCE": 38,
+        "PRETECH": 49,
+        "AGRIC": 36,
+        "SOCIAL": 40,
+        "CRE": 60,
+        "C/A": 71
+      }
+    }, {
+      name: "JOSEPH NJENGA",
+      scores: {
+        "MATH": 14,
+        "ENG": 59,
+        "KISW": 72,
+        "SCIENCE": 48,
+        "PRETECH": 46,
+        "AGRIC": 37,
+        "SOCIAL": 28,
+        "CRE": 35,
+        "C/A": 53
+      }
+    }, {
+      name: "KENNEDY MAINA",
+      scores: {
+        "MATH": 18,
+        "ENG": 48,
+        "KISW": 58,
+        "SCIENCE": 35,
+        "PRETECH": 36,
+        "AGRIC": 21,
+        "SOCIAL": 41,
+        "CRE": 42,
+        "C/A": 36
+      }
+    }, {
+      name: "LUCY WANJIKU",
+      scores: {
+        "MATH": 28,
+        "ENG": 76,
+        "KISW": 62,
+        "SCIENCE": 26,
+        "PRETECH": 41,
+        "AGRIC": 27,
+        "SOCIAL": 53,
+        "CRE": 33,
+        "C/A": 64
+      }
+    }, {
+      name: "MARY WAITHERA",
+      scores: {
+        "MATH": 22,
+        "ENG": 84,
+        "KISW": 85,
+        "SCIENCE": 41,
+        "PRETECH": 63,
+        "AGRIC": 51,
+        "SOCIAL": 71,
+        "CRE": 67,
+        "C/A": 80
+      }
+    }, {
+      name: "MARYANN WAMBUI",
+      scores: {
+        "MATH": 10,
+        "ENG": 63,
+        "KISW": 71,
+        "SCIENCE": 44,
+        "PRETECH": 51,
+        "AGRIC": 43,
+        "SOCIAL": 37,
+        "CRE": 41,
+        "C/A": 66
+      }
+    }, {
+      name: "MERCY NJAMBI",
+      scores: {
+        "MATH": 4,
+        "ENG": 45,
+        "KISW": 71,
+        "SCIENCE": 14,
+        "PRETECH": 31,
+        "AGRIC": 16,
+        "SOCIAL": 21,
+        "CRE": 26,
+        "C/A": 37
+      }
+    }, {
+      name: "MERCY NJERI",
+      scores: {
+        "MATH": 4,
+        "ENG": 28,
+        "KISW": 61,
+        "SCIENCE": 12,
+        "PRETECH": 18,
+        "AGRIC": 21,
+        "SOCIAL": 23,
+        "CRE": 10,
+        "C/A": 27
+      }
+    }, {
+      name: "PAUL NDUNGU",
+      scores: {
+        "MATH": 9,
+        "ENG": 63,
+        "KISW": 71,
+        "SCIENCE": 25,
+        "PRETECH": 40,
+        "AGRIC": 29,
+        "SOCIAL": 33,
+        "CRE": 31,
+        "C/A": 68
+      }
+    }, {
+      name: "PETER KARANJA",
+      scores: {
+        "MATH": 9,
+        "ENG": 42,
+        "KISW": 61,
+        "SCIENCE": 19,
+        "PRETECH": 29,
+        "AGRIC": 13,
+        "SOCIAL": 15,
+        "CRE": 17,
+        "C/A": 35
+      }
+    }, {
+      name: "PETER KUNGU",
+      scores: {
+        "MATH": 35,
+        "ENG": 80,
+        "KISW": 73,
+        "SCIENCE": 44,
+        "PRETECH": 61,
+        "AGRIC": 44,
+        "SOCIAL": 51,
+        "CRE": 53,
+        "C/A": 70
+      }
+    }, {
+      name: "PETER MBUGUA",
+      scores: {
+        "MATH": 15,
+        "ENG": 35,
+        "KISW": 30,
+        "SCIENCE": 18,
+        "PRETECH": 20,
+        "AGRIC": 11,
+        "SOCIAL": 16,
+        "CRE": 18,
+        "C/A": 24
+      }
+    }, {
+      name: "PETER MWANGI KAMAU",
+      scores: {
+        "MATH": 12,
+        "ENG": 58,
+        "KISW": 62,
+        "SCIENCE": 32,
+        "PRETECH": 47,
+        "AGRIC": 31,
+        "SOCIAL": 56,
+        "CRE": 46,
+        "C/A": 57
+      }
+    }, {
+      name: "PETER MWANGI KI",
+      scores: {
+        "MATH": 17,
+        "ENG": 69,
+        "KISW": 38,
+        "SCIENCE": 50,
+        "PRETECH": 46,
+        "AGRIC": 39,
+        "SOCIAL": 53,
+        "CRE": 42,
+        "C/A": 70
+      }
+    }, {
+      name: "PETER NJAU",
+      scores: {
+        "MATH": 7,
+        "ENG": 18,
+        "KISW": 47,
+        "SCIENCE": 20,
+        "PRETECH": 8,
+        "AGRIC": 10,
+        "SOCIAL": 26,
+        "CRE": 10,
+        "C/A": 17
+      }
+    }, {
+      name: "ROSE WANJIRU",
+      scores: {
+        "MATH": 6,
+        "ENG": 19,
+        "KISW": 25,
+        "SCIENCE": 30,
+        "PRETECH": 21,
+        "AGRIC": 16,
+        "SOCIAL": 14,
+        "CRE": 12,
+        "C/A": 30
+      }
+    }, {
+      name: "RUTH WAMBUI",
+      scores: {
+        "MATH": 12,
+        "ENG": 65,
+        "KISW": 72,
+        "SCIENCE": 38,
+        "PRETECH": 39,
+        "AGRIC": 39,
+        "SOCIAL": 34,
+        "CRE": 44,
+        "C/A": 45
+      }
+    }, {
+      name: "RUTH WANGARI",
+      scores: {
+        "MATH": 47,
+        "ENG": 91,
+        "KISW": 75,
+        "SCIENCE": 60,
+        "PRETECH": 65,
+        "AGRIC": 47,
+        "SOCIAL": 58,
+        "CRE": 72,
+        "C/A": 85
+      }
+    }, {
+      name: "RUTH WANJIRU",
+      scores: {
+        "MATH": 8,
+        "ENG": 60,
+        "KISW": 70,
+        "SCIENCE": 28,
+        "PRETECH": 38,
+        "AGRIC": 21,
+        "SOCIAL": 42,
+        "CRE": 42,
+        "C/A": 58
+      }
+    }, {
+      name: "SALOME MWENDE",
+      scores: {
+        "MATH": 15,
+        "ENG": 67,
+        "KISW": 66,
+        "SCIENCE": 29,
+        "PRETECH": 41,
+        "AGRIC": 31,
+        "SOCIAL": 29,
+        "CRE": 43,
+        "C/A": 56
+      }
+    }, {
+      name: "SANDRA MWIHAKI",
+      scores: {
+        "MATH": 2,
+        "ENG": 35,
+        "KISW": 61,
+        "SCIENCE": 13,
+        "PRETECH": 14,
+        "AGRIC": 14,
+        "SOCIAL": 20,
+        "CRE": 18,
+        "C/A": 34
+      }
+    }, {
+      name: "TERESIAH WANGAR",
+      scores: {
+        "MATH": 16,
+        "ENG": 76,
+        "KISW": 70,
+        "SCIENCE": 39,
+        "PRETECH": 36,
+        "AGRIC": 37,
+        "SOCIAL": 47,
+        "CRE": 47,
+        "C/A": 63
+      }
+    }, {
+      name: "VIVIAN WAMBUI",
+      scores: {
+        "MATH": 17,
+        "ENG": 63,
+        "KISW": 70,
+        "SCIENCE": 29,
+        "PRETECH": 29,
+        "AGRIC": 19,
+        "SOCIAL": 29,
+        "CRE": 44,
+        "C/A": 57
+      }
+    }]
+  },
+  "8": {
+    "East": [{
+      name: "ANN WAMBOI",
+      scores: {
+        "MATH": 25,
+        "ENG": 87,
+        "KISW": 62,
+        "SCIENCE": 50,
+        "PRETECH": 43,
+        "AGRIC": 80,
+        "SOCIAL": 58,
+        "CRE": 57,
+        "C/A": 51
+      }
+    }, {
+      name: "ANNITA WANJIKU",
+      scores: {
+        "MATH": 30,
+        "ENG": 70,
+        "KISW": 50,
+        "SCIENCE": 36,
+        "PRETECH": 46,
+        "AGRIC": 56,
+        "SOCIAL": 43,
+        "CRE": 35,
+        "C/A": 34
+      }
+    }, {
+      name: "BRIAN NJUGUNA",
+      scores: {
+        "MATH": 22,
+        "ENG": 23,
+        "KISW": 39,
+        "SCIENCE": 18,
+        "PRETECH": 13,
+        "AGRIC": 26,
+        "SOCIAL": 6,
+        "CRE": 7,
+        "C/A": 12
+      }
+    }, {
+      name: "DAVID MUIRURI",
+      scores: {
+        "MATH": 47,
+        "ENG": 82,
+        "KISW": 69,
+        "SCIENCE": 70,
+        "PRETECH": 58,
+        "AGRIC": 86,
+        "SOCIAL": 68,
+        "CRE": 45,
+        "C/A": 47
+      }
+    }, {
+      name: "ELIZABETH NJOKI",
+      scores: {
+        "MATH": 17,
+        "ENG": 62,
+        "KISW": 50,
+        "SCIENCE": 40,
+        "PRETECH": 43,
+        "AGRIC": 43,
+        "SOCIAL": 31,
+        "CRE": 25,
+        "C/A": 32
+      }
+    }, {
+      name: "ELIZABETH WAIRIM",
+      scores: {
+        "MATH": 30,
+        "ENG": 62,
+        "KISW": 34,
+        "SCIENCE": 29,
+        "PRETECH": 45,
+        "AGRIC": 37,
+        "SOCIAL": 37,
+        "CRE": 35,
+        "C/A": 22
+      }
+    }, {
+      name: "ESTHER MUTHONI",
+      scores: {
+        "MATH": 42,
+        "ENG": 86,
+        "KISW": 76,
+        "SCIENCE": 61,
+        "PRETECH": 71,
+        "AGRIC": 84,
+        "SOCIAL": 68,
+        "CRE": 64,
+        "C/A": 58
+      }
+    }, {
+      name: "ESTHER NJERI",
+      scores: {
+        "MATH": 24,
+        "ENG": 76,
+        "KISW": 58,
+        "SCIENCE": 32,
+        "PRETECH": 49,
+        "AGRIC": 43,
+        "SOCIAL": 38,
+        "CRE": 40,
+        "C/A": 40
+      }
+    }, {
+      name: "FAITH NYOKABI",
+      scores: {
+        "MATH": 36,
+        "ENG": 77,
+        "KISW": 70,
+        "SCIENCE": 26,
+        "PRETECH": 51,
+        "AGRIC": 53,
+        "SOCIAL": 55,
+        "CRE": 35,
+        "C/A": 48
+      }
+    }, {
+      name: "FAITH WAIRIMU",
+      scores: {
+        "MATH": 29,
+        "ENG": 72,
+        "KISW": 72,
+        "SCIENCE": 38,
+        "PRETECH": 45,
+        "AGRIC": 59,
+        "SOCIAL": 56,
+        "CRE": 41,
+        "C/A": 37
+      }
+    }, {
+      name: "GLADYS WANGOI",
+      scores: {
+        "MATH": 18,
+        "ENG": 29,
+        "KISW": 38,
+        "SCIENCE": 17,
+        "PRETECH": 11,
+        "AGRIC": 23,
+        "SOCIAL": 12,
+        "CRE": 10,
+        "C/A": 17
+      }
+    }, {
+      name: "GWANDARU PETER",
+      scores: {
+        "MATH": 13,
+        "ENG": 16,
+        "KISW": 16,
+        "SCIENCE": 26,
+        "PRETECH": 9,
+        "AGRIC": 11,
+        "SOCIAL": 8,
+        "CRE": 13,
+        "C/A": 10
+      }
+    }, {
+      name: "IAN GIKONYO",
+      scores: {
+        "MATH": 26,
+        "ENG": 63,
+        "KISW": 41,
+        "SCIENCE": 32,
+        "PRETECH": 31,
+        "AGRIC": 37,
+        "SOCIAL": 29,
+        "CRE": 14,
+        "C/A": 27
+      }
+    }, {
+      name: "IAN WAINAINA",
+      scores: {
+        "MATH": 25,
+        "ENG": 54,
+        "KISW": 20,
+        "SCIENCE": 40,
+        "PRETECH": 29,
+        "AGRIC": 43,
+        "SOCIAL": 31,
+        "CRE": 20,
+        "C/A": 26
+      }
+    }, {
+      name: "JOSEPH NGUGI",
+      scores: {
+        "MATH": 20,
+        "ENG": 48,
+        "KISW": 56,
+        "SCIENCE": 21,
+        "PRETECH": 20,
+        "AGRIC": 48,
+        "SOCIAL": 23,
+        "CRE": 43,
+        "C/A": 23
+      }
+    }, {
+      name: "JOSEPH WATHIGO",
+      scores: {
+        "MATH": 19,
+        "ENG": 62,
+        "KISW": 47,
+        "SCIENCE": 46,
+        "PRETECH": 35,
+        "AGRIC": 57,
+        "SOCIAL": 54,
+        "CRE": 30,
+        "C/A": 36
+      }
+    }, {
+      name: "JOY MURUGI",
+      scores: {
+        "MATH": 22,
+        "ENG": 81,
+        "KISW": 75,
+        "SCIENCE": 49,
+        "PRETECH": 57,
+        "AGRIC": 67,
+        "SOCIAL": 57,
+        "CRE": 55,
+        "C/A": 64
+      }
+    }, {
+      name: "JOY NYAMBURA",
+      scores: {
+        "MATH": 30,
+        "ENG": 80,
+        "KISW": 67,
+        "SCIENCE": 56,
+        "PRETECH": 65,
+        "AGRIC": 63,
+        "SOCIAL": 49,
+        "CRE": 50,
+        "C/A": 53
+      }
+    }, {
+      name: "JOYLINE GATHIRA",
+      scores: {
+        "MATH": 22,
+        "ENG": 82,
+        "KISW": 69,
+        "SCIENCE": 45,
+        "PRETECH": 51,
+        "AGRIC": 73,
+        "SOCIAL": 49,
+        "CRE": 50,
+        "C/A": 63
+      }
+    }, {
+      name: "LINET WAIRIMU",
+      scores: {
+        "MATH": 38,
+        "ENG": 84,
+        "KISW": 72,
+        "SCIENCE": 55,
+        "PRETECH": 62,
+        "AGRIC": 79,
+        "SOCIAL": 50,
+        "CRE": 51,
+        "C/A": 55
+      }
+    }, {
+      name: "MARY WANJIKU",
+      scores: {
+        "MATH": 31,
+        "ENG": 82,
+        "KISW": 44,
+        "SCIENCE": 50,
+        "PRETECH": 40,
+        "AGRIC": 57,
+        "SOCIAL": 39,
+        "CRE": 50,
+        "C/A": 46
+      }
+    }, {
+      name: "MARYAGNESS W",
+      scores: {
+        "MATH": 28,
+        "ENG": 76,
+        "KISW": 76,
+        "SCIENCE": 56,
+        "PRETECH": 56,
+        "AGRIC": 79,
+        "SOCIAL": 62,
+        "CRE": 50,
+        "C/A": 61
+      }
+    }, {
+      name: "NAOMI NJERI",
+      scores: {
+        "MATH": 52,
+        "ENG": 89,
+        "KISW": 79,
+        "SCIENCE": 73,
+        "PRETECH": 82,
+        "AGRIC": 84,
+        "SOCIAL": 74,
+        "CRE": 82,
+        "C/A": 66
+      }
+    }, {
+      name: "ROSEMARY WAIRIM",
+      scores: {
+        "MATH": 20,
+        "ENG": 38,
+        "KISW": 31,
+        "SCIENCE": 17,
+        "PRETECH": 17,
+        "AGRIC": 24,
+        "SOCIAL": 19,
+        "CRE": 16,
+        "C/A": 17
+      }
+    }, {
+      name: "RUTH WANJIRU",
+      scores: {
+        "MATH": 61,
+        "ENG": 77,
+        "KISW": 66,
+        "SCIENCE": 43,
+        "PRETECH": 57,
+        "AGRIC": 71,
+        "SOCIAL": 57,
+        "CRE": 40,
+        "C/A": 45
+      }
+    }, {
+      name: "SAMUEL KAMAU",
+      scores: {
+        "MATH": 13,
+        "ENG": 19,
+        "KISW": 21,
+        "SCIENCE": 12,
+        "PRETECH": 5,
+        "AGRIC": 11,
+        "SOCIAL": 8,
+        "CRE": 11,
+        "C/A": 14
+      }
+    }, {
+      name: "SAMUEL MBURU",
+      scores: {
+        "MATH": 22,
+        "ENG": 36,
+        "KISW": 27,
+        "SCIENCE": 16,
+        "PRETECH": 18,
+        "AGRIC": 27,
+        "SOCIAL": 13,
+        "CRE": 14,
+        "C/A": 23
+      }
+    }, {
+      name: "STEPHEN NJUGUNA",
+      scores: {
+        "MATH": 20,
+        "ENG": 33,
+        "KISW": 19,
+        "SCIENCE": 17,
+        "PRETECH": 10,
+        "AGRIC": 21,
+        "SOCIAL": 17,
+        "CRE": 7,
+        "C/A": 12
+      }
+    }, {
+      name: "STEPHEN WAINAINA",
+      scores: {
+        "MATH": 15,
+        "ENG": 23,
+        "KISW": 15,
+        "SCIENCE": 7,
+        "PRETECH": 8,
+        "AGRIC": 13,
+        "SOCIAL": 9,
+        "CRE": 5,
+        "C/A": 12
+      }
+    }, {
+      name: "SUSAN NJAMBI",
+      scores: {
+        "MATH": 29,
+        "ENG": 61,
+        "KISW": 48,
+        "SCIENCE": 28,
+        "PRETECH": 43,
+        "AGRIC": 47,
+        "SOCIAL": 35,
+        "CRE": 25,
+        "C/A": 34
+      }
+    }, {
+      name: "VICTOR KIMANI",
+      scores: {
+        "MATH": 20,
+        "ENG": 66,
+        "KISW": 57,
+        "SCIENCE": 42,
+        "PRETECH": 32,
+        "AGRIC": 56,
+        "SOCIAL": 55,
+        "CRE": 30,
+        "C/A": 40
+      }
+    }, {
+      name: "TAQRIS NJENGA",
+      scores: {
+        "MATH": 33,
+        "ENG": 58,
+        "KISW": 46,
+        "SCIENCE": 51,
+        "PRETECH": 44,
+        "AGRIC": 44,
+        "SOCIAL": 37,
+        "CRE": 26,
+        "C/A": 30
+      }
+    }],
+    "West": [{
+      name: "ALICE WANJIRU",
+      scores: {
+        "MATH": 20,
+        "ENG": 41,
+        "KISW": 20,
+        "SCIENCE": 14,
+        "PRETECH": 12,
+        "AGRIC": 27,
+        "SOCIAL": 17,
+        "CRE": 10,
+        "C/A": 21
+      }
+    }, {
+      name: "ANGELA MUGOTHO",
+      scores: {
+        "MATH": 34,
+        "ENG": 78,
+        "KISW": 71,
+        "SCIENCE": 64,
+        "PRETECH": 53,
+        "AGRIC": 70,
+        "SOCIAL": 63,
+        "CRE": 74,
+        "C/A": 60
+      }
+    }, {
+      name: "BLESSING MUTHONI",
+      scores: {
+        "MATH": 25,
+        "ENG": 72,
+        "KISW": 55,
+        "SCIENCE": 44,
+        "PRETECH": 61,
+        "AGRIC": 60,
+        "SOCIAL": 40,
+        "CRE": 45,
+        "C/A": 40
+      }
+    }, {
+      name: "BONIFACE KARANJA",
+      scores: {
+        "MATH": 14,
+        "ENG": 18,
+        "KISW": 30,
+        "SCIENCE": 23,
+        "PRETECH": 6,
+        "AGRIC": 10,
+        "SOCIAL": 8,
+        "CRE": 9,
+        "C/A": 10
+      }
+    }, {
+      name: "CECILIA MUGURE",
+      scores: {
+        "MATH": 18,
+        "ENG": 62,
+        "KISW": 49,
+        "SCIENCE": 29,
+        "PRETECH": 21,
+        "AGRIC": 29,
+        "SOCIAL": 27,
+        "CRE": 35,
+        "C/A": 30
+      }
+    }, {
+      name: "DAVID KIRAGU",
+      scores: {
+        "MATH": 23,
+        "ENG": 24,
+        "KISW": 22,
+        "SCIENCE": 15,
+        "PRETECH": 23,
+        "AGRIC": 10,
+        "SOCIAL": 15,
+        "CRE": 4,
+        "C/A": 6
+      }
+    }, {
+      name: "DENNIS MWAURA",
+      scores: {
+        "MATH": 19,
+        "ENG": 15,
+        "KISW": 15,
+        "SCIENCE": 10,
+        "PRETECH": 13,
+        "AGRIC": 10,
+        "SOCIAL": 8,
+        "CRE": 6,
+        "C/A": 8
+      }
+    }, {
+      name: "DORCAS WANJA",
+      scores: {
+        "MATH": 26,
+        "ENG": 71,
+        "KISW": 47,
+        "SCIENCE": 38,
+        "PRETECH": 45,
+        "AGRIC": 39,
+        "SOCIAL": 39,
+        "CRE": 41,
+        "C/A": 34
+      }
+    }, {
+      name: "ECCRAH WANGARI",
+      scores: {
+        "MATH": 17,
+        "ENG": 55,
+        "KISW": 29,
+        "SCIENCE": 25,
+        "PRETECH": 38,
+        "AGRIC": 30,
+        "SOCIAL": 19,
+        "CRE": 30,
+        "C/A": 11
+      }
+    }, {
+      name: "GLADYS MBATIA",
+      scores: {
+        "MATH": 23,
+        "ENG": 45,
+        "KISW": 36,
+        "SCIENCE": 35,
+        "PRETECH": 6,
+        "AGRIC": 36,
+        "SOCIAL": 24,
+        "CRE": 24,
+        "C/A": 17
+      }
+    }, {
+      name: "IMMACULATE W",
+      scores: {
+        "MATH": 19,
+        "ENG": 62,
+        "KISW": 37,
+        "SCIENCE": 35,
+        "PRETECH": 51,
+        "AGRIC": 27,
+        "SOCIAL": 29,
+        "CRE": 53,
+        "C/A": 30
+      }
+    }, {
+      name: "JAMES KIMANI",
+      scores: {
+        "MATH": 16,
+        "ENG": 50,
+        "KISW": 31,
+        "SCIENCE": 21,
+        "PRETECH": 34,
+        "AGRIC": 20,
+        "SOCIAL": 12,
+        "CRE": 17,
+        "C/A": 16
+      }
+    }, {
+      name: "JAMES MURIGU",
+      scores: {
+        "MATH": 19,
+        "ENG": 58,
+        "KISW": 40,
+        "SCIENCE": 35,
+        "PRETECH": 38,
+        "AGRIC": 40,
+        "SOCIAL": 42,
+        "CRE": 26,
+        "C/A": 33
+      }
+    }, {
+      name: "JANE WANJIRU K",
+      scores: {
+        "MATH": 14,
+        "ENG": 43,
+        "KISW": 30,
+        "SCIENCE": 21,
+        "PRETECH": 12,
+        "AGRIC": 17,
+        "SOCIAL": 16,
+        "CRE": 17,
+        "C/A": 17
+      }
+    }, {
+      name: "JANE WANJIRU W",
+      scores: {
+        "MATH": 21,
+        "ENG": 31,
+        "KISW": 17,
+        "SCIENCE": 17,
+        "PRETECH": 19,
+        "AGRIC": 14,
+        "SOCIAL": 9,
+        "CRE": 10,
+        "C/A": 12
+      }
+    }, {
+      name: "JANEBLESS WAMBUI",
+      scores: {
+        "MATH": 34,
+        "ENG": 88,
+        "KISW": 70,
+        "SCIENCE": 73,
+        "PRETECH": 54,
+        "AGRIC": 83,
+        "SOCIAL": 70,
+        "CRE": 64,
+        "C/A": 43
+      }
+    }, {
+      name: "JOAN NJERI W",
+      scores: {
+        "MATH": 34,
+        "ENG": 92,
+        "KISW": 64,
+        "SCIENCE": 49,
+        "PRETECH": 60,
+        "AGRIC": 60,
+        "SOCIAL": 67,
+        "CRE": 70,
+        "C/A": 41
+      }
+    }, {
+      name: "JOAN WANGARI",
+      scores: {
+        "MATH": 26,
+        "ENG": 81,
+        "KISW": 57,
+        "SCIENCE": 44,
+        "PRETECH": 59,
+        "AGRIC": 36,
+        "SOCIAL": 47,
+        "CRE": 45,
+        "C/A": 50
+      }
+    }, {
+      name: "JOSEPH WAINAINA",
+      scores: {
+        "MATH": 20,
+        "ENG": 53,
+        "KISW": 42,
+        "SCIENCE": 34,
+        "PRETECH": 43,
+        "AGRIC": 44,
+        "SOCIAL": 34,
+        "CRE": 26,
+        "C/A": 31
+      }
+    }, {
+      name: "KELVIN NJENGA",
+      scores: {
+        "MATH": 14,
+        "ENG": 10,
+        "KISW": 10,
+        "SCIENCE": 15,
+        "PRETECH": 17,
+        "AGRIC": 16,
+        "SOCIAL": 7,
+        "CRE": 6,
+        "C/A": 10
+      }
+    }, {
+      name: "LAUGHTER KAHIGA",
+      scores: {
+        "MATH": 25,
+        "ENG": 80,
+        "KISW": 55,
+        "SCIENCE": 56,
+        "PRETECH": 62,
+        "AGRIC": 61,
+        "SOCIAL": 63,
+        "CRE": 60,
+        "C/A": 59
+      }
+    }, {
+      name: "LUCY NJERI",
+      scores: {
+        "MATH": 48,
+        "ENG": 86,
+        "KISW": 82,
+        "SCIENCE": 77,
+        "PRETECH": 78,
+        "AGRIC": 81,
+        "SOCIAL": 71,
+        "CRE": 84,
+        "C/A": 73
+      }
+    }, {
+      name: "LUCY WAIRIMU",
+      scores: {
+        "MATH": 19,
+        "ENG": 75,
+        "KISW": 51,
+        "SCIENCE": 34,
+        "PRETECH": 41,
+        "AGRIC": 61,
+        "SOCIAL": 50,
+        "CRE": 45,
+        "C/A": 36
+      }
+    }, {
+      name: "MARY WAIRIMU",
+      scores: {
+        "MATH": 22,
+        "ENG": 48,
+        "KISW": 29,
+        "SCIENCE": 18,
+        "PRETECH": 18,
+        "AGRIC": 23,
+        "SOCIAL": 17,
+        "CRE": 10,
+        "C/A": 29
+      }
+    }, {
+      name: "MILLICENT WANJIR",
+      scores: {
+        "MATH": 20,
+        "ENG": 70,
+        "KISW": 60,
+        "SCIENCE": 48,
+        "PRETECH": 30,
+        "AGRIC": 70,
+        "SOCIAL": 39,
+        "CRE": 46,
+        "C/A": 45
+      }
+    }, {
+      name: "MIRIAM WAMBOI",
+      scores: {
+        "MATH": 35,
+        "ENG": 87,
+        "KISW": 60,
+        "SCIENCE": 57,
+        "PRETECH": 79,
+        "AGRIC": 60,
+        "SOCIAL": 50,
+        "CRE": 70,
+        "C/A": 56
+      }
+    }, {
+      name: "MONICA MUTHONI",
+      scores: {
+        "MATH": 23,
+        "ENG": 75,
+        "KISW": 54,
+        "SCIENCE": 43,
+        "PRETECH": 45,
+        "AGRIC": 39,
+        "SOCIAL": 47,
+        "CRE": 42,
+        "C/A": 38
+      }
+    }, {
+      name: "ROSE NJERI",
+      scores: {
+        "MATH": 21,
+        "ENG": 72,
+        "KISW": 64,
+        "SCIENCE": 40,
+        "PRETECH": 57,
+        "AGRIC": 64,
+        "SOCIAL": 48,
+        "CRE": 50,
+        "C/A": 51
+      }
+    }, {
+      name: "STANLEY NDUNGU",
+      scores: {
+        "MATH": 41,
+        "ENG": 82,
+        "KISW": 60,
+        "SCIENCE": 53,
+        "PRETECH": 46,
+        "AGRIC": 61,
+        "SOCIAL": 44,
+        "CRE": 39,
+        "C/A": 47
+      }
+    }, {
+      name: "SUSAN WAIRIMU",
+      scores: {
+        "MATH": 15,
+        "ENG": 51,
+        "KISW": 45,
+        "SCIENCE": 26,
+        "PRETECH": 37,
+        "AGRIC": 40,
+        "SOCIAL": 34,
+        "CRE": 30,
+        "C/A": 26
+      }
+    }]
+  },
+  "9": {
+    "": [{
+      name: "ABIGAEL NYAMBURA",
+      scores: {
+        "MATH": 8,
+        "ENG": 72,
+        "KISW": 50,
+        "SCIENCE": 36,
+        "PRETECH": 49,
+        "AGRIC": 63,
+        "SOCIAL": 40,
+        "CRE": 56,
+        "C/A": 57
+      }
+    }, {
+      name: "ALEX NJENGA",
+      scores: {
+        "MATH": 5,
+        "ENG": 28,
+        "KISW": 42,
+        "SCIENCE": 14,
+        "PRETECH": 26,
+        "AGRIC": 29,
+        "SOCIAL": 12,
+        "CRE": 14,
+        "C/A": 30
+      }
+    }, {
+      name: "ALICE NDUTA",
+      scores: {
+        "MATH": 11,
+        "ENG": 40,
+        "KISW": 38,
+        "SCIENCE": 25,
+        "PRETECH": 29,
+        "AGRIC": 34,
+        "SOCIAL": 13,
+        "CRE": 11,
+        "C/A": 44
+      }
+    }, {
+      name: "ANDY MUTEMI",
+      scores: {
+        "MATH": 5,
+        "ENG": 60,
+        "KISW": 62,
+        "SCIENCE": 43,
+        "PRETECH": 59,
+        "AGRIC": 79,
+        "SOCIAL": 39,
+        "CRE": 45,
+        "C/A": 61
+      }
+    }, {
+      name: "ANN MUKAMI",
+      scores: {
+        "MATH": 18,
+        "ENG": 72,
+        "KISW": 72,
+        "SCIENCE": 51,
+        "PRETECH": 65,
+        "AGRIC": 66,
+        "SOCIAL": 65,
+        "CRE": 75,
+        "C/A": 57
+      }
+    }, {
+      name: "ANN WANJIKU",
+      scores: {
+        "MATH": 17,
+        "ENG": 61,
+        "KISW": 51,
+        "SCIENCE": 27,
+        "PRETECH": 35,
+        "AGRIC": 47,
+        "SOCIAL": 34,
+        "CRE": 41,
+        "C/A": 44
+      }
+    }, {
+      name: "ANTHONY WAITHAK",
+      scores: {
+        "MATH": 10,
+        "ENG": 32,
+        "KISW": 31,
+        "SCIENCE": 13,
+        "PRETECH": 28,
+        "AGRIC": 24,
+        "SOCIAL": 11,
+        "CRE": 17,
+        "C/A": 30
+      }
+    }, {
+      name: "BETH WAITHERA",
+      scores: {
+        "MATH": 7,
+        "ENG": 47,
+        "KISW": 44,
+        "SCIENCE": 21,
+        "PRETECH": 38,
+        "AGRIC": 49,
+        "SOCIAL": 31,
+        "CRE": 32,
+        "C/A": 36
+      }
+    }, {
+      name: "BRIAN NJOROGE",
+      scores: {
+        "MATH": 14,
+        "ENG": 51,
+        "KISW": 44,
+        "SCIENCE": 25,
+        "PRETECH": 42,
+        "AGRIC": 35,
+        "SOCIAL": 16,
+        "CRE": 35,
+        "C/A": 39
+      }
+    }, {
+      name: "CECILIA KABUCHO",
+      scores: {
+        "MATH": 16,
+        "ENG": 76,
+        "KISW": 54,
+        "SCIENCE": 40,
+        "PRETECH": 62,
+        "AGRIC": 61,
+        "SOCIAL": 45,
+        "CRE": 60,
+        "C/A": 56
+      }
+    }, {
+      name: "CECILIA WANJIKU",
+      scores: {
+        "MATH": 29,
+        "ENG": 72,
+        "KISW": 63,
+        "SCIENCE": 70,
+        "PRETECH": 78,
+        "AGRIC": 76,
+        "SOCIAL": 61,
+        "CRE": 64,
+        "C/A": 74
+      }
+    }, {
+      name: "DANIEL KANGETHE",
+      scores: {
+        "MATH": 10,
+        "ENG": 48,
+        "KISW": 42,
+        "SCIENCE": 30,
+        "PRETECH": 55,
+        "AGRIC": 60,
+        "SOCIAL": 40,
+        "CRE": 23,
+        "C/A": 35
+      }
+    }, {
+      name: "DANSON MURAGE",
+      scores: {
+        "MATH": 13,
+        "ENG": 71,
+        "KISW": 65,
+        "SCIENCE": 61,
+        "PRETECH": 58,
+        "AGRIC": 73,
+        "SOCIAL": 59,
+        "CRE": 60,
+        "C/A": 55
+      }
+    }, {
+      name: "DAVID KIMANI",
+      scores: {
+        "MATH": 9,
+        "ENG": 25,
+        "KISW": 27,
+        "SCIENCE": 10,
+        "PRETECH": 21,
+        "AGRIC": 9,
+        "SOCIAL": 10,
+        "CRE": 15,
+        "C/A": 15
+      }
+    }, {
+      name: "DESMOND ERAPA",
+      scores: {
+        "MATH": 28,
+        "ENG": 71,
+        "KISW": 74,
+        "SCIENCE": 53,
+        "PRETECH": 82,
+        "AGRIC": 77,
+        "SOCIAL": 60,
+        "CRE": 60,
+        "C/A": 63
+      }
+    }, {
+      name: "ELIZABETH NJOKI",
+      scores: {
+        "MATH": 17,
+        "ENG": 68,
+        "KISW": 68,
+        "SCIENCE": 51,
+        "PRETECH": 64,
+        "AGRIC": 74,
+        "SOCIAL": 56,
+        "CRE": 63,
+        "C/A": 65
+      }
+    }, {
+      name: "ERNEST MUNIU",
+      scores: {
+        "MATH": 24,
+        "ENG": 65,
+        "KISW": 38,
+        "SCIENCE": 54,
+        "PRETECH": 49,
+        "AGRIC": 73,
+        "SOCIAL": 24,
+        "CRE": 30,
+        "C/A": 51
+      }
+    }, {
+      name: "ESTHER WANJIRU",
+      scores: {
+        "MATH": 51,
+        "ENG": 82,
+        "KISW": 75,
+        "SCIENCE": 71,
+        "PRETECH": 89,
+        "AGRIC": 86,
+        "SOCIAL": 71,
+        "CRE": 85,
+        "C/A": 75
+      }
+    }, {
+      name: "EVALYNE SINTOIYA",
+      scores: {
+        "MATH": 11,
+        "ENG": 48,
+        "KISW": 40,
+        "SCIENCE": 19,
+        "PRETECH": 43,
+        "AGRIC": 49,
+        "SOCIAL": 22,
+        "CRE": 32,
+        "C/A": 47
+      }
+    }, {
+      name: "FLORENCE WAIRIMU",
+      scores: {
+        "MATH": 10,
+        "ENG": 56,
+        "KISW": 54,
+        "SCIENCE": 31,
+        "PRETECH": 46,
+        "AGRIC": 66,
+        "SOCIAL": 49,
+        "CRE": 45,
+        "C/A": 51
+      }
+    }, {
+      name: "GRACE WAIRIMU",
+      scores: {
+        "MATH": 13,
+        "ENG": 55,
+        "KISW": 57,
+        "SCIENCE": 19,
+        "PRETECH": 47,
+        "AGRIC": 37,
+        "SOCIAL": 28,
+        "CRE": 45,
+        "C/A": 60
+      }
+    }, {
+      name: "GRACE WANJIRU",
+      scores: {
+        "MATH": 10,
+        "ENG": 70,
+        "KISW": 59,
+        "SCIENCE": 40,
+        "PRETECH": 49,
+        "AGRIC": 74,
+        "SOCIAL": 55,
+        "CRE": 60,
+        "C/A": 65
+      }
+    }, {
+      name: "JAMES MWANGI",
+      scores: {
+        "MATH": 11,
+        "ENG": 18,
+        "KISW": 25,
+        "SCIENCE": 13,
+        "PRETECH": 19,
+        "AGRIC": 27,
+        "SOCIAL": 3,
+        "CRE": 9,
+        "C/A": 14
+      }
+    }, {
+      name: "JANE WANJIKU",
+      scores: {
+        "MATH": 8,
+        "ENG": 28,
+        "KISW": 37,
+        "SCIENCE": 10,
+        "PRETECH": 12,
+        "AGRIC": 27,
+        "SOCIAL": 3,
+        "CRE": 12,
+        "C/A": 13
+      }
+    }, {
+      name: "JOSEPH GATHIRI",
+      scores: {
+        "MATH": 25,
+        "ENG": 63,
+        "KISW": 53,
+        "SCIENCE": 40,
+        "PRETECH": 67,
+        "AGRIC": 73,
+        "SOCIAL": 34,
+        "CRE": 47,
+        "C/A": 60
+      }
+    }, {
+      name: "JOSEPH MWANGI",
+      scores: {
+        "MATH": 10,
+        "ENG": 68,
+        "KISW": 50,
+        "SCIENCE": 32,
+        "PRETECH": 43,
+        "AGRIC": 53,
+        "SOCIAL": 27,
+        "CRE": 28,
+        "C/A": 41
+      }
+    }, {
+      name: "JOSEPH NDUNGU",
+      scores: {
+        "MATH": 9,
+        "ENG": 40,
+        "KISW": 30,
+        "SCIENCE": 19,
+        "PRETECH": 31,
+        "AGRIC": 39,
+        "SOCIAL": 18,
+        "CRE": 27,
+        "C/A": 35
+      }
+    }, {
+      name: "KENNEDY MAINA",
+      scores: {
+        "MATH": 9,
+        "ENG": 28,
+        "KISW": 16,
+        "SCIENCE": 13,
+        "PRETECH": 8,
+        "AGRIC": 39,
+        "SOCIAL": 4,
+        "CRE": 10,
+        "C/A": 11
+      }
+    }, {
+      name: "KEVIN MUINAMIA",
+      scores: {
+        "MATH": 1,
+        "ENG": 1,
+        "KISW": 2,
+        "SCIENCE": 4,
+        "PRETECH": 8,
+        "AGRIC": 4,
+        "SOCIAL": 1,
+        "CRE": 1,
+        "C/A": 2
+      }
+    }, {
+      name: "LUCY WANJERI",
+      scores: {
+        "MATH": 26,
+        "ENG": 73,
+        "KISW": 77,
+        "SCIENCE": 49,
+        "PRETECH": 80,
+        "AGRIC": 87,
+        "SOCIAL": 53,
+        "CRE": 61,
+        "C/A": 70
+      }
+    }, {
+      name: "MARY WAITHERA",
+      scores: {
+        "MATH": 9,
+        "ENG": 30,
+        "KISW": 27,
+        "SCIENCE": 6,
+        "PRETECH": 12,
+        "AGRIC": 17,
+        "SOCIAL": 11,
+        "CRE": 14,
+        "C/A": 14
+      }
+    }, {
+      name: "MARY WARUIRU",
+      scores: {
+        "MATH": 11,
+        "ENG": 61,
+        "KISW": 52,
+        "SCIENCE": 28,
+        "PRETECH": 55,
+        "AGRIC": 63,
+        "SOCIAL": 47,
+        "CRE": 40,
+        "C/A": 52
+      }
+    }, {
+      name: "NAOMI WANJIRU",
+      scores: {
+        "MATH": 16,
+        "ENG": 67,
+        "KISW": 65,
+        "SCIENCE": 45,
+        "PRETECH": 60,
+        "AGRIC": 71,
+        "SOCIAL": 57,
+        "CRE": 54,
+        "C/A": 67
+      }
+    }, {
+      name: "PAUL KANYURU",
+      scores: {
+        "MATH": 4,
+        "ENG": 16,
+        "KISW": 32,
+        "SCIENCE": 6,
+        "PRETECH": 36,
+        "AGRIC": 19,
+        "SOCIAL": 12,
+        "CRE": 7,
+        "C/A": 18
+      }
+    }, {
+      name: "PAUL THUO",
+      scores: {
+        "MATH": 23,
+        "ENG": 65,
+        "KISW": 59,
+        "SCIENCE": 36,
+        "PRETECH": 58,
+        "AGRIC": 67,
+        "SOCIAL": 47,
+        "CRE": 60,
+        "C/A": 66
+      }
+    }, {
+      name: "PAULINE WANGARI",
+      scores: {
+        "MATH": 25,
+        "ENG": 77,
+        "KISW": 64,
+        "SCIENCE": 59,
+        "PRETECH": 76,
+        "AGRIC": 81,
+        "SOCIAL": 65,
+        "CRE": 78,
+        "C/A": 78
+      }
+    }, {
+      name: "PETER KINYANJUI",
+      scores: {
+        "MATH": 17,
+        "ENG": 61,
+        "KISW": 55,
+        "SCIENCE": 22,
+        "PRETECH": 41,
+        "AGRIC": 53,
+        "SOCIAL": 37,
+        "CRE": 30,
+        "C/A": 43
+      }
+    }, {
+      name: "PETER MUCHOKI",
+      scores: {
+        "MATH": 7,
+        "ENG": 40,
+        "KISW": 38,
+        "SCIENCE": 14,
+        "PRETECH": 20,
+        "AGRIC": 44,
+        "SOCIAL": 9,
+        "CRE": 20,
+        "C/A": 37
+      }
+    }, {
+      name: "PETER MUNYAKA",
+      scores: {
+        "MATH": 54,
+        "ENG": 86,
+        "KISW": 81,
+        "SCIENCE": 86,
+        "PRETECH": 90,
+        "AGRIC": 90,
+        "SOCIAL": 86,
+        "CRE": 81,
+        "C/A": 82
+      }
+    }, {
+      name: "RACHAEL WAMBUI",
+      scores: {
+        "MATH": 47,
+        "ENG": 88,
+        "KISW": 79,
+        "SCIENCE": 81,
+        "PRETECH": 90,
+        "AGRIC": 87,
+        "SOCIAL": 88,
+        "CRE": 81,
+        "C/A": 77
+      }
+    }, {
+      name: "ROSE NJERI",
+      scores: {
+        "MATH": 12,
+        "ENG": 45,
+        "KISW": 40,
+        "SCIENCE": 21,
+        "PRETECH": 38,
+        "AGRIC": 47,
+        "SOCIAL": 20,
+        "CRE": 40,
+        "C/A": 41
+      }
+    }, {
+      name: "RUTH WACUKA W",
+      scores: {
+        "MATH": 35,
+        "ENG": 88,
+        "KISW": 84,
+        "SCIENCE": 70,
+        "PRETECH": 87,
+        "AGRIC": 81,
+        "SOCIAL": 62,
+        "CRE": 81,
+        "C/A": 82
+      }
+    }, {
+      name: "RUTH WAGIKUYU",
+      scores: {
+        "MATH": 13,
+        "ENG": 33,
+        "KISW": 31,
+        "SCIENCE": 1,
+        "PRETECH": 1,
+        "AGRIC": 23,
+        "SOCIAL": 1,
+        "CRE": 1,
+        "C/A": 1
+      }
+    }, {
+      name: "RYAN GITAU",
+      scores: {
+        "MATH": 37,
+        "ENG": 85,
+        "KISW": 78,
+        "SCIENCE": 75,
+        "PRETECH": 86,
+        "AGRIC": 87,
+        "SOCIAL": 87,
+        "CRE": 80,
+        "C/A": 88
+      }
+    }, {
+      name: "SAMUEL KABURI",
+      scores: {
+        "MATH": 24,
+        "ENG": 70,
+        "KISW": 58,
+        "SCIENCE": 58,
+        "PRETECH": 72,
+        "AGRIC": 73,
+        "SOCIAL": 64,
+        "CRE": 40,
+        "C/A": 58
+      }
+    }, {
+      name: "SAMUEL KAMAU",
+      scores: {
+        "MATH": 4,
+        "ENG": 21,
+        "KISW": 21,
+        "SCIENCE": 18,
+        "PRETECH": 15,
+        "AGRIC": 11,
+        "SOCIAL": 6,
+        "CRE": 14,
+        "C/A": 17
+      }
+    }, {
+      name: "SAMWEL KIARIE",
+      scores: {
+        "MATH": 9,
+        "ENG": 82,
+        "KISW": 64,
+        "SCIENCE": 58,
+        "PRETECH": 64,
+        "AGRIC": 70,
+        "SOCIAL": 56,
+        "CRE": 70,
+        "C/A": 66
+      }
+    }, {
+      name: "STACY NJAMBI",
+      scores: {
+        "MATH": 42,
+        "ENG": 83,
+        "KISW": 76,
+        "SCIENCE": 57,
+        "PRETECH": 71,
+        "AGRIC": 86,
+        "SOCIAL": 64,
+        "CRE": 65,
+        "C/A": 70
+      }
+    }, {
+      name: "STEPHEN KAMAU",
+      scores: {
+        "MATH": 5,
+        "ENG": 32,
+        "KISW": 20,
+        "SCIENCE": 13,
+        "PRETECH": 30,
+        "AGRIC": 30,
+        "SOCIAL": 18,
+        "CRE": 21,
+        "C/A": 34
+      }
+    }, {
+      name: "TERESIAH MUTHONI",
+      scores: {
+        "MATH": 11,
+        "ENG": 33,
+        "KISW": 27,
+        "SCIENCE": 14,
+        "PRETECH": 19,
+        "AGRIC": 13,
+        "SOCIAL": 13,
+        "CRE": 21,
+        "C/A": 24
+      }
+    }, {
+      name: "VICTOR KAHIHIA",
+      scores: {
+        "MATH": 24,
+        "ENG": 70,
+        "KISW": 50,
+        "SCIENCE": 53,
+        "PRETECH": 65,
+        "AGRIC": 73,
+        "SOCIAL": 54,
+        "CRE": 60,
+        "C/A": 61
+      }
+    }, {
+      name: "WILSON KIMANI",
+      scores: {
+        "MATH": 10,
+        "ENG": 53,
+        "KISW": 45,
+        "SCIENCE": 24,
+        "PRETECH": 42,
+        "AGRIC": 47,
+        "SOCIAL": 21,
+        "CRE": 26,
+        "C/A": 47
+      }
+    }]
+  }
+};
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+function blankScores() {
+  const s = {};
+  SUBJECTS.forEach(sub => s[sub] = "");
+  return s;
+}
+
+// Rank a list and attach .rank, .streamRank (Grade 8), .overallRank (Grade 8)
+function rankLearners(data, streamTag) {
+  const withStats = data.map(l => {
+    const scores = {};
+    SUBJECTS.forEach(s => scores[s] = l.scores ? l.scores[s] ?? "" : "");
+    return {
+      ...l,
+      scores,
+      stream: l.stream || streamTag || "",
+      ...calcStats(scores)
+    };
+  });
+  withStats.sort((a, b) => b.total - a.total || b.points - a.points);
+  withStats.forEach((l, i) => l.rank = i + 1);
+  return withStats;
+}
+
+// Combine East+West for Grade 8 overall rank
+function buildGrade8Combined(eastData, westData) {
+  const east = rankLearners(eastData, "East");
+  const west = rankLearners(westData, "West");
+  const combined = [...east, ...west].map(l => ({
+    ...l
+  }));
+  combined.sort((a, b) => b.total - a.total || b.points - a.points);
+  combined.forEach((l, i) => l.overallRank = i + 1);
+  // Write overallRank back to each stream list by name
+  const nameToOverall = {};
+  combined.forEach(l => nameToOverall[l.name] = l.overallRank);
+  east.forEach(l => l.overallRank = nameToOverall[l.name] || "–");
+  west.forEach(l => l.overallRank = nameToOverall[l.name] || "–");
+  return {
+    east,
+    west,
+    combined,
+    total: combined.length
+  };
+}
+function getStreamLabel(grade, stream) {
+  if (!stream) return `Grade ${grade}`;
+  return `Grade ${grade} ${stream}`;
+}
+function fmtDate(d) {
+  if (!d) return "—";
+  const [y, m, day] = d.split("-");
+  const mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${parseInt(day)} ${mo[parseInt(m) - 1]} ${y}`;
+}
+function storageKey(grade, stream, term, year) {
+  return `sision_scores_${grade}_${stream || "none"}_${term.replace(/\s+/g, "_")}_${year}`;
+}
+function learnersKey(grade, stream) {
+  return `sision_learners_${grade}_${stream || "none"}`;
+}
+function commentKey(grade, scope, term, year) {
+  return `sision_comment_${grade}_${scope || "none"}_${term.replace(/\s+/g, "_")}_${year}`;
+}
+function getPrevTermYear(term, year) {
+  const idx = TERMS.indexOf(term);
+  if (idx > 0) return {
+    prevTerm: TERMS[idx - 1],
+    prevYear: year
+  };
+  return {
+    prevTerm: TERMS[TERMS.length - 1],
+    prevYear: String(Number(year) - 1)
+  };
+}
+// Standalone offline version — data is saved to THIS BROWSER's local storage
+// only. It will NOT sync with anyone else (no shared/admin view in this mode).
+async function loadShared(key, fb) {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? JSON.parse(v) : fb;
+  } catch {
+    return fb;
+  }
+}
+async function saveShared(key, data) {
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function listSharedKeys(prefix) {
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix)) keys.push(k);
+    }
+    return keys;
+  } catch {
+    return [];
+  }
+}
+
+// CSV export helper
+function downloadCSV(rows, filename) {
+  const csv = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(",")).join("\n");
+  const blob = new Blob([csv], {
+    type: "text/csv"
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+// Parses CSV text (handles quoted fields with embedded commas/quotes).
+function parseCSVText(text) {
+  const rows = [];
+  let row = [],
+    field = "",
+    inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else field += c;
+    } else {
+      if (c === '"') inQuotes = true;else if (c === ",") {
+        row.push(field);
+        field = "";
+      } else if (c === "\n" || c === "\r") {
+        if (c === "\r" && text[i + 1] === "\n") i++;
+        row.push(field);
+        field = "";
+        rows.push(row);
+        row = [];
+      } else field += c;
+    }
+  }
+  if (field.length || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter(r => r.some(c => c.trim() !== ""));
+}
+
+// ─── PRINTABLE CLASS LIST ─────────────────────────────────────────────────────
+function PrintableClassList({
+  learners,
+  grade,
+  stream,
+  term,
+  year,
+  classTeacher,
+  hasScores,
+  overallTotal
+}) {
+  const label = getStreamLabel(grade, stream);
+  const ranked = rankLearners(learners, stream);
+  const means = calcSubjectMeans(ranked);
+  const filledCount = ranked.filter(l => l.total > 0).length;
+  return /*#__PURE__*/React.createElement("div", {
+    className: "print-classlist",
+    style: CL.page
+  }, /*#__PURE__*/React.createElement("div", {
+    style: CL.header
+  }, /*#__PURE__*/React.createElement("div", {
+    style: CL.schoolName
+  }, "SISION JUNIOR SCHOOL — NAIVASHA"), /*#__PURE__*/React.createElement("div", {
+    style: CL.sub
+  }, label, " \xA0|\xA0 ", term, " ", year, classTeacher ? ` | Class Teacher: ${classTeacher}` : ""), /*#__PURE__*/React.createElement("div", {
+    style: CL.sub
+  }, hasScores ? "CLASS RESULTS REGISTER" : "MARK ENTRY REGISTER")), /*#__PURE__*/React.createElement("table", {
+    style: CL.table
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+    style: {
+      ...CL.th,
+      width: 24
+    }
+  }, "#"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      ...CL.th,
+      textAlign: "left",
+      minWidth: 130
+    }
+  }, "LEARNER NAME"), SUBJECTS.map(s => /*#__PURE__*/React.createElement("th", {
+    key: s,
+    style: CL.th
+  }, s)), hasScores && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("th", {
+    style: CL.th
+  }, "TOTAL"), /*#__PURE__*/React.createElement("th", {
+    style: CL.th
+  }, "AVG%"), /*#__PURE__*/React.createElement("th", {
+    style: CL.th
+  }, "PTS"), /*#__PURE__*/React.createElement("th", {
+    style: CL.th
+  }, "BAND"), /*#__PURE__*/React.createElement("th", {
+    style: CL.th
+  }, "CLASS RANK"), overallTotal > 0 && /*#__PURE__*/React.createElement("th", {
+    style: CL.th
+  }, "GRADE RANK")))), /*#__PURE__*/React.createElement("tbody", null, ranked.map((l, i) => {
+    const og = hasScores && l.total > 0 ? getGrade(l.avg) : null;
+    return /*#__PURE__*/React.createElement("tr", {
+      key: i,
+      style: {
+        background: i % 2 === 0 ? "#fff" : "#f9f9f9"
+      }
+    }, /*#__PURE__*/React.createElement("td", {
+      style: CL.tdC
+    }, i + 1), /*#__PURE__*/React.createElement("td", {
+      style: CL.td
+    }, l.name), SUBJECTS.map(sub => {
+      const g = hasScores ? getGrade(l.scores[sub]) : null;
+      return /*#__PURE__*/React.createElement("td", {
+        key: sub,
+        style: CL.tdC
+      }, hasScores ? /*#__PURE__*/React.createElement(React.Fragment, null, l.scores[sub] || "–", g && /*#__PURE__*/React.createElement("div", {
+        style: {
+          fontSize: 7,
+          fontWeight: 700
+        }
+      }, g.sub)) : /*#__PURE__*/React.createElement("span", {
+        style: {
+          color: "#bbb"
+        }
+      }, "____"));
+    }), hasScores && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...CL.tdC,
+        fontWeight: 700
+      }
+    }, l.total || "–"), /*#__PURE__*/React.createElement("td", {
+      style: CL.tdC
+    }, l.total ? l.avg + "%" : "–"), /*#__PURE__*/React.createElement("td", {
+      style: CL.tdC
+    }, l.total ? l.points : "–"), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...CL.tdC,
+        fontSize: 8,
+        fontWeight: 700
+      }
+    }, og ? og.sub : "–"), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...CL.tdC,
+        fontWeight: 700
+      }
+    }, l.total ? l.rank : "–"), overallTotal > 0 && /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...CL.tdC,
+        fontWeight: 700
+      }
+    }, l.overallRank ? `${l.overallRank}/${overallTotal}` : "–")));
+  }), hasScores && filledCount > 0 && /*#__PURE__*/React.createElement("tr", {
+    style: {
+      background: "#e8e8e8",
+      fontWeight: 700,
+      borderTop: "2px solid #000"
+    }
+  }, /*#__PURE__*/React.createElement("td", {
+    style: CL.tdC,
+    colSpan: 2
+  }, "CLASS MEAN"), SUBJECTS.map(sub => /*#__PURE__*/React.createElement("td", {
+    key: sub,
+    style: {
+      ...CL.tdC,
+      fontWeight: 700
+    }
+  }, means[sub], means[sub] !== "–" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 7
+    }
+  }, getGrade(means[sub])?.sub || ""))), /*#__PURE__*/React.createElement("td", {
+    colSpan: overallTotal > 0 ? 6 : 5,
+    style: {
+      ...CL.tdC,
+      fontSize: 9
+    }
+  }, "Class Mean: ", /*#__PURE__*/React.createElement("b", null, means["_meanTotal"], "/", means["_maxTotal"]), " \xA0(Overall Avg: ", /*#__PURE__*/React.createElement("b", null, means["_classMean"] !== "–" ? means["_classMean"] + "%" : "–"), ")")))), /*#__PURE__*/React.createElement("div", {
+    style: CL.footer
+  }, "Sision Junior School · ", term, " ", year, " · ", label, " · ", new Date().toLocaleDateString()));
+}
+
+// ─── REPORT CARD ─────────────────────────────────────────────────────────────
+function ReportCard({
+  learner,
+  grade,
+  stream,
+  term,
+  year,
+  classTeacher,
+  closingDay,
+  openingDay,
+  totalInClass,
+  overallTotal,
+  comment,
+  prevTotal
+}) {
+  const label = stream ? `Grade ${grade} ${stream}` : `Grade ${grade}`;
+  const overallGrade = learner.total > 0 ? getGrade(learner.avg) : null;
+  const hasOverall = overallTotal > 0;
+  return /*#__PURE__*/React.createElement("div", {
+    className: "report-card",
+    "data-name": learner.name,
+    style: RC.page
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.header
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.schoolName
+  }, "SISION JUNIOR SCHOOL"), /*#__PURE__*/React.createElement("div", {
+    style: RC.schoolSub
+  }, "Naivasha · Junior Secondary School"), /*#__PURE__*/React.createElement("div", {
+    style: RC.reportTitle
+  }, "LEARNER'S ", term.toUpperCase(), " PROGRESS REPORT — ", year)), /*#__PURE__*/React.createElement("div", {
+    style: RC.infoRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.infoBlock
+  }, /*#__PURE__*/React.createElement("span", {
+    style: RC.infoLabel
+  }, "LEARNER:"), /*#__PURE__*/React.createElement("span", {
+    style: RC.infoVal
+  }, learner.name)), /*#__PURE__*/React.createElement("div", {
+    style: RC.infoBlock
+  }, /*#__PURE__*/React.createElement("span", {
+    style: RC.infoLabel
+  }, "CLASS:"), /*#__PURE__*/React.createElement("span", {
+    style: RC.infoVal
+  }, label)), /*#__PURE__*/React.createElement("div", {
+    style: RC.infoBlock
+  }, /*#__PURE__*/React.createElement("span", {
+    style: RC.infoLabel
+  }, "TERM:"), /*#__PURE__*/React.createElement("span", {
+    style: RC.infoVal
+  }, term)), classTeacher && /*#__PURE__*/React.createElement("div", {
+    style: RC.infoBlock
+  }, /*#__PURE__*/React.createElement("span", {
+    style: RC.infoLabel
+  }, "CLASS TEACHER:"), /*#__PURE__*/React.createElement("span", {
+    style: RC.infoVal
+  }, classTeacher))), /*#__PURE__*/React.createElement("div", {
+    style: RC.sectionTitle
+  }, "ACADEMIC PERFORMANCE"), /*#__PURE__*/React.createElement("table", {
+    style: RC.table
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+    style: RC.th
+  }, "Subject"), /*#__PURE__*/React.createElement("th", {
+    style: RC.thC
+  }, "Score (%)"), /*#__PURE__*/React.createElement("th", {
+    style: RC.thC
+  }, "CBC Level"), /*#__PURE__*/React.createElement("th", {
+    style: RC.thC
+  }, "Points"), /*#__PURE__*/React.createElement("th", {
+    style: {
+      ...RC.th,
+      textAlign: "left"
+    }
+  }, "Teacher's Remarks"))), /*#__PURE__*/React.createElement("tbody", null, SUBJECTS.map((sub, i) => {
+    const g = getGrade(learner.scores[sub]);
+    return /*#__PURE__*/React.createElement("tr", {
+      key: sub,
+      style: {
+        background: i % 2 === 0 ? "#fff" : "#f5f5f5"
+      }
+    }, /*#__PURE__*/React.createElement("td", {
+      style: RC.td
+    }, /*#__PURE__*/React.createElement("b", null, sub)), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...RC.tdC,
+        fontWeight: 800,
+        fontSize: 14
+      }
+    }, learner.scores[sub] || "–"), /*#__PURE__*/React.createElement("td", {
+      style: RC.tdC
+    }, g ? /*#__PURE__*/React.createElement("span", {
+      style: RC.codeBadge
+    }, g.sub) : "–"), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...RC.tdC,
+        fontWeight: 700
+      }
+    }, g?.points || "–"), /*#__PURE__*/React.createElement("td", {
+      style: RC.td
+    }, g ? encourageRemark(g.sub) : "–"));
+  }))), /*#__PURE__*/React.createElement("div", {
+    style: RC.summaryBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.summaryItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.sumLabel
+  }, "Total Score"), /*#__PURE__*/React.createElement("div", {
+    style: RC.sumVal
+  }, learner.total || "–", "/", SUBJECTS.length * 100)), /*#__PURE__*/React.createElement("div", {
+    style: RC.summaryItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.sumLabel
+  }, "Total Points"), /*#__PURE__*/React.createElement("div", {
+    style: RC.sumVal
+  }, learner.points || "–", "/", SUBJECTS.length * 8)), /*#__PURE__*/React.createElement("div", {
+    style: RC.summaryItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.sumLabel
+  }, "Average"), /*#__PURE__*/React.createElement("div", {
+    style: RC.sumVal
+  }, learner.total ? learner.avg + "%" : "–")), /*#__PURE__*/React.createElement("div", {
+    style: RC.summaryItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.sumLabel
+  }, "Class Position"), /*#__PURE__*/React.createElement("div", {
+    style: RC.sumVal
+  }, learner.rank, "/", totalInClass)), hasOverall && /*#__PURE__*/React.createElement("div", {
+    style: RC.summaryItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.sumLabel
+  }, "Grade 8 Position"), /*#__PURE__*/React.createElement("div", {
+    style: RC.sumVal
+  }, learner.overallRank || "–", "/", overallTotal)), /*#__PURE__*/React.createElement("div", {
+    style: RC.summaryItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.sumLabel
+  }, "Overall Band"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...RC.sumVal,
+      fontSize: 13
+    }
+  }, overallGrade ? overallGrade.sub : "–"), overallGrade && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 8,
+      color: "#333"
+    }
+  }, overallGrade.band))), /*#__PURE__*/React.createElement("div", {
+    style: RC.bottomRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.gradingKey
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.keyTitle
+  }, "GRADING KEY"), /*#__PURE__*/React.createElement("table", {
+    style: {
+      width: "100%",
+      borderCollapse: "collapse",
+      fontSize: 9
+    }
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
+    style: {
+      background: "#000",
+      color: "#fff"
+    }
+  }, /*#__PURE__*/React.createElement("th", {
+    style: RC.kth
+  }, "Code"), /*#__PURE__*/React.createElement("th", {
+    style: RC.kth
+  }, "Range"), /*#__PURE__*/React.createElement("th", {
+    style: RC.kth
+  }, "Pts"))), /*#__PURE__*/React.createElement("tbody", null, GRADES.map(g => /*#__PURE__*/React.createElement("tr", {
+    key: g.sub
+  }, /*#__PURE__*/React.createElement("td", {
+    style: {
+      ...RC.ktd,
+      fontWeight: 700
+    }
+  }, g.sub), /*#__PURE__*/React.createElement("td", {
+    style: RC.ktd
+  }, g.min, "–", g.max, "%"), /*#__PURE__*/React.createElement("td", {
+    style: RC.ktd
+  }, g.points)))))), /*#__PURE__*/React.createElement("div", {
+    style: RC.datesBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.keyTitle
+  }, "CLASS INFORMATION"), /*#__PURE__*/React.createElement("div", {
+    style: RC.datesLine
+  }, "Closing Day: ", /*#__PURE__*/React.createElement("b", null, fmtDate(closingDay))), /*#__PURE__*/React.createElement("div", {
+    style: RC.datesLine
+  }, "Opening Day: ", /*#__PURE__*/React.createElement("b", null, fmtDate(openingDay))), comment && comment.trim() && /*#__PURE__*/React.createElement("div", {
+    style: RC.commentInline
+  }, /*#__PURE__*/React.createElement("div", {
+    style: RC.commentLabel
+  }, "CLASS TEACHER'S COMMENT:"), /*#__PURE__*/React.createElement("div", {
+    style: RC.commentText
+  }, comment)))), /*#__PURE__*/React.createElement("div", {
+    style: RC.footer
+  }, term, " ", year, " · Sision Junior School, Naivasha · Excellence Through Diligence"));
+}
+
+// ─── MODALS ───────────────────────────────────────────────────────────────────
+function ScoreEntryModal({
+  learner,
+  grade,
+  splitMode,
+  onSave,
+  onClose
+}) {
+  const [scores, setScores] = useState({
+    ...blankScores(),
+    ...learner.scores
+  });
+  const [name, setName] = useState(learner.name);
+  const [streamSel, setStreamSel] = useState(learner.stream || "East");
+  return /*#__PURE__*/React.createElement("div", {
+    style: M.overlay
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.box
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.title
+  }, "Edit Learner — ", learner.name), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 11,
+      marginBottom: 14,
+      flexWrap: "wrap"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...M.field,
+      flex: 2,
+      minWidth: 180
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    style: M.label
+  }, "Full Name"), /*#__PURE__*/React.createElement("input", {
+    style: M.input,
+    value: name,
+    onChange: e => setName(e.target.value.toUpperCase())
+  })), (grade === "8" || grade === "7" || grade === "9") && splitMode && /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...M.field,
+      flex: 1,
+      minWidth: 120
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    style: M.label
+  }, "Stream"), /*#__PURE__*/React.createElement("select", {
+    style: M.input,
+    value: streamSel,
+    onChange: e => setStreamSel(e.target.value)
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "East"
+  }, "East"), /*#__PURE__*/React.createElement("option", {
+    value: "West"
+  }, "West")))), /*#__PURE__*/React.createElement("div", {
+    style: M.grid
+  }, SUBJECTS.map(sub => /*#__PURE__*/React.createElement("div", {
+    key: sub,
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: M.label
+  }, sub), /*#__PURE__*/React.createElement("input", {
+    style: M.input,
+    type: "number",
+    min: "0",
+    max: "100",
+    value: scores[sub],
+    onChange: e => {
+      let v = e.target.value;
+      if (v !== "" && !isNaN(v)) {
+        v = Math.max(0, Math.min(100, Number(v)));
+      }
+      setScores(p => ({
+        ...p,
+        [sub]: v
+      }));
+    },
+    placeholder: "–"
+  })))), /*#__PURE__*/React.createElement("div", {
+    style: M.actions
+  }, /*#__PURE__*/React.createElement("button", {
+    style: M.cancel,
+    onClick: onClose
+  }, "Cancel"), /*#__PURE__*/React.createElement("button", {
+    style: M.save,
+    onClick: () => onSave({
+      name: name.trim() || learner.name,
+      scores,
+      stream: streamSel
+    })
+  }, "Save"))));
+}
+function AddLearnerModal({
+  grade,
+  splitMode,
+  defaultStream,
+  onAdd,
+  onClose
+}) {
+  const [name, setName] = useState("");
+  const [streamSel, setStreamSel] = useState(defaultStream || "East");
+  return /*#__PURE__*/React.createElement("div", {
+    style: M.overlay
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...M.box,
+      maxWidth: 360
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.title
+  }, "Add New Learner"), /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: M.label
+  }, "Full Name"), /*#__PURE__*/React.createElement("input", {
+    style: M.input,
+    value: name,
+    onChange: e => setName(e.target.value.toUpperCase()),
+    placeholder: "e.g. JANE WANJIKU"
+  })), splitMode && /*#__PURE__*/React.createElement("div", {
+    style: M.field
+  }, /*#__PURE__*/React.createElement("label", {
+    style: M.label
+  }, "Stream"), /*#__PURE__*/React.createElement("select", {
+    style: M.input,
+    value: streamSel,
+    onChange: e => setStreamSel(e.target.value)
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "East"
+  }, "East"), /*#__PURE__*/React.createElement("option", {
+    value: "West"
+  }, "West"))), /*#__PURE__*/React.createElement("div", {
+    style: M.actions
+  }, /*#__PURE__*/React.createElement("button", {
+    style: M.cancel,
+    onClick: onClose
+  }, "Cancel"), /*#__PURE__*/React.createElement("button", {
+    style: M.save,
+    onClick: () => {
+      if (name.trim()) onAdd(name.trim(), streamSel);
+    }
+  }, "Add Learner"))));
+}
+function CommentModal({
+  initial,
+  scopeLabel,
+  onSave,
+  onClose
+}) {
+  const [text, setText] = useState(initial || "");
+  return /*#__PURE__*/React.createElement("div", {
+    style: M.overlay
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...M.box,
+      maxWidth: 480
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.title
+  }, "Class Teacher's Comment — ", scopeLabel), /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 12,
+      color: "#555",
+      marginTop: -6,
+      marginBottom: 10
+    }
+  }, "This comment will appear on every report form in ", /*#__PURE__*/React.createElement("b", null, scopeLabel), " — write it once here."), /*#__PURE__*/React.createElement("textarea", {
+    style: {
+      width: "100%",
+      minHeight: 120,
+      fontSize: 13,
+      padding: 10,
+      border: "1.5px solid #999",
+      borderRadius: 6,
+      fontFamily: "inherit",
+      resize: "vertical"
+    },
+    value: text,
+    onChange: e => setText(e.target.value),
+    placeholder: "e.g. A good term overall — keep up the consistent effort across all subjects."
+  }), /*#__PURE__*/React.createElement("div", {
+    style: M.actions
+  }, /*#__PURE__*/React.createElement("button", {
+    style: M.cancel,
+    onClick: onClose
+  }, "Cancel"), /*#__PURE__*/React.createElement("button", {
+    style: M.save,
+    onClick: () => onSave(text)
+  }, "Save Comment"))));
+}
+function HistoryModal({
+  grade,
+  stream,
+  onClose
+}) {
+  const [entries, setEntries] = useState([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    const prefix = `sision_scores_${grade}_${stream || "none"}_`;
+    (async () => {
+      setLoading(true);
+      const keys = await listSharedKeys(prefix);
+      const found = [];
+      for (const k of keys) {
+        const label = k.replace(prefix, "").replace(/_/g, " ");
+        const data = await loadShared(k, null);
+        if (data) found.push({
+          label,
+          data
+        });
+      }
+      found.sort((a, b) => a.label.localeCompare(b.label));
+      if (active) {
+        setEntries(found);
+        setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [grade, stream]);
+  return /*#__PURE__*/React.createElement("div", {
+    style: M.overlay
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...M.box,
+      maxWidth: 540,
+      maxHeight: "80vh",
+      overflowY: "auto"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: M.title
+  }, "Past Results — ", getStreamLabel(grade, stream)), loading && /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: "#666",
+      fontSize: 13
+    }
+  }, "Loading shared records…"), !loading && entries.length === 0 && /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: "#666",
+      fontSize: 13
+    }
+  }, "No saved results yet."), entries.map((e, i) => {
+    const rk = rankLearners(e.data, stream);
+    const means = calcSubjectMeans(rk);
+    return /*#__PURE__*/React.createElement("div", {
+      key: i,
+      style: {
+        border: "1px solid #ddd",
+        borderRadius: 8,
+        marginBottom: 12,
+        overflow: "hidden"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        background: "#222",
+        color: "#fff",
+        padding: "8px 12px",
+        fontWeight: 700,
+        fontSize: 12
+      }
+    }, e.label), /*#__PURE__*/React.createElement("table", {
+      style: {
+        width: "100%",
+        borderCollapse: "collapse",
+        fontSize: 11
+      }
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
+      style: {
+        background: "#f5f5f5",
+        borderBottom: "2px solid #ccc"
+      }
+    }, /*#__PURE__*/React.createElement("th", {
+      style: {
+        padding: "5px 8px"
+      }
+    }, "Rank"), /*#__PURE__*/React.createElement("th", {
+      style: {
+        padding: "5px 8px",
+        textAlign: "left"
+      }
+    }, "Name"), /*#__PURE__*/React.createElement("th", {
+      style: {
+        padding: "5px 8px",
+        textAlign: "center"
+      }
+    }, "Total"), /*#__PURE__*/React.createElement("th", {
+      style: {
+        padding: "5px 8px",
+        textAlign: "center"
+      }
+    }, "Avg"), /*#__PURE__*/React.createElement("th", {
+      style: {
+        padding: "5px 8px",
+        textAlign: "center"
+      }
+    }, "Band"))), /*#__PURE__*/React.createElement("tbody", null, rk.map((l, j) => {
+      const og = l.total > 0 ? getGrade(l.avg) : null;
+      return /*#__PURE__*/React.createElement("tr", {
+        key: j,
+        style: {
+          background: j % 2 === 0 ? "#fff" : "#fafafa"
+        }
+      }, /*#__PURE__*/React.createElement("td", {
+        style: {
+          padding: "4px 8px",
+          textAlign: "center",
+          fontWeight: 700
+        }
+      }, l.rank), /*#__PURE__*/React.createElement("td", {
+        style: {
+          padding: "4px 8px"
+        }
+      }, l.name), /*#__PURE__*/React.createElement("td", {
+        style: {
+          padding: "4px 8px",
+          textAlign: "center"
+        }
+      }, l.total || "–"), /*#__PURE__*/React.createElement("td", {
+        style: {
+          padding: "4px 8px",
+          textAlign: "center"
+        }
+      }, l.total ? l.avg + "%" : "–"), /*#__PURE__*/React.createElement("td", {
+        style: {
+          padding: "4px 8px",
+          textAlign: "center",
+          fontWeight: 700
+        }
+      }, og ? og.sub : "–"));
+    }), /*#__PURE__*/React.createElement("tr", {
+      style: {
+        background: "#eee",
+        fontWeight: 700
+      }
+    }, /*#__PURE__*/React.createElement("td", {
+      colSpan: 2,
+      style: {
+        padding: "4px 8px"
+      }
+    }, "Class Mean"), /*#__PURE__*/React.createElement("td", {
+      colSpan: 3,
+      style: {
+        padding: "4px 8px",
+        textAlign: "center"
+      }
+    }, means["_classMean"] !== "–" ? means["_classMean"] + "%" : "–")))));
+  }), /*#__PURE__*/React.createElement("button", {
+    style: M.cancel,
+    onClick: onClose
+  }, "Close")));
+}
+
+// ─── MAIN APP ─────────────────────────────────────────────────────────────────
+function App() {
+  const [page, setPage] = useState("home");
+  const [grade, setGrade] = useState("8");
+  const [stream, setStream] = useState("East");
+  // "view" mode: "stream" = single class, "combined" = all Grade 8
+  const [viewMode, setViewMode] = useState("stream");
+  const [term, setTerm] = useState("Mid Term 2");
+  const [year, setYear] = useState("2026");
+  const [classTeacher, setClassTeacher] = useState("");
+
+  // Year advancement wizard
+  const [showWizard, setShowWizard] = useState(false);
+  const [wizardChecked, setWizardChecked] = useState(true);
+
+  // Per-year grade structure modes (for years >= 2027)
+  const [grade8Mode, setGrade8Mode] = useState("split");
+  const [grade7Mode, setGrade7Mode] = useState("single");
+  const [grade9Mode, setGrade9Mode] = useState("single");
+
+  // Check if wizard should show when year changes to 2027+
+  useEffect(() => {
+    if (Number(year) < 2027) {
+      setWizardChecked(true);
+      setGrade8Mode("split");
+      setGrade7Mode("single");
+      setGrade9Mode("single");
+      return;
+    }
+    setWizardChecked(false);
+    (async () => {
+      const done = await isYearSetupDone(year);
+      if (!done) {
+        setShowWizard(true);
+      } else {
+        const g8m = await loadShared(`sision_grade8_mode_${year}`, "split");
+        const g7m = await loadShared(`sision_grade7_mode_${year}`, "single");
+        const g9m = await loadShared(`sision_grade9_mode_${year}`, "single");
+        setGrade8Mode(g8m || "split");
+        setGrade7Mode(g7m || "single");
+        setGrade9Mode(g9m || "single");
+      }
+      setWizardChecked(true);
+    })();
+  }, [year]);
+
+  // Load class teacher from storage (year-aware)
+  useEffect(() => {
+    if (Number(year) >= 2027) {
+      let streamKey;
+      if (grade === "8") streamKey = grade8Mode === "single" ? "none" : stream || "East";else if (grade === "7") streamKey = grade7Mode === "split" ? stream || "East" : "none";else if (grade === "9") streamKey = grade9Mode === "split" ? stream || "East" : "none";else streamKey = "none";
+      loadShared(`sision_teacher_${grade}_${streamKey}_${year}`, "").then(t => setClassTeacher(t || ""));
+    } else {
+      const key = `${grade}_${grade === "8" ? stream : "none"}`;
+      setClassTeacher(CLASS_TEACHERS[key] || "");
+    }
+  }, [grade, stream, year, grade8Mode, grade7Mode, grade9Mode]);
+  const [closingDay, setClosingDay] = useState("");
+  const [openingDay, setOpeningDay] = useState("");
+
+  // Per-stream learner lists (Grade 8: both loaded at once)
+  const [learnersEast, setLearnersEast] = useState([]);
+  const [learnersWest, setLearnersWest] = useState([]);
+  // For grade 7 / 9 (single stream) and also split-mode non-8 grades
+  const [learnersSingle, setLearnersSingle] = useState([]);
+  const [editingLearner, setEditingLearner] = useState(null);
+  const [showAddLearner, setShowAddLearner] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showComment, setShowComment] = useState(false);
+  const [comment, setComment] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [prevTermMap, setPrevTermMap] = useState({});
+  const [saved, setSaved] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  // "rank" = sorted by performance, "name" = alphabetical (handy for entering marks)
+  const [sortMode, setSortMode] = useState("rank");
+  const downloadRef = useRef(null);
+  const csvInputRef = useRef(null);
+  const currentStream = isSplitGrade(grade) ? stream : "";
+
+  // ── derived ranked lists ────────────────────────────────────────────────
+  const singleRanked = rankLearners(learnersSingle, "");
+  const eastRanked = rankLearners(learnersEast, "East");
+  const westRanked = rankLearners(learnersWest, "West");
+
+  // Build combined (for any split grade) with overallRank
+  const splitCombined = isSplitGrade(grade) ? buildGrade8Combined(learnersEast, learnersWest) : null;
+  // Keep backward-compat alias
+  const grade8combined = splitCombined;
+
+  // Active ranked list for current view
+  function activeRanked() {
+    if (!isSplitGrade(grade)) return singleRanked;
+    if (viewMode === "combined") return splitCombined.combined;
+    return stream === "East" ? splitCombined.east : splitCombined.west;
+  }
+  const ranked = activeRanked();
+  const displayRanked = sortMode === "name" ? [...ranked].sort((a, b) => a.name.localeCompare(b.name)) : ranked;
+  const filteredDisplay = searchTerm.trim() ? displayRanked.filter(l => l.name.toLowerCase().includes(searchTerm.trim().toLowerCase())) : displayRanked;
+  const means = calcSubjectMeans(ranked);
+  const filledLearners = ranked.filter(l => l.total > 0);
+  const hasScores = filledLearners.length > 0;
+  useEffect(() => {
+    function handleBeforeUnload(e) {
+      if (dirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [dirty]);
+  useEffect(() => {
+    if (page !== "results") return;
+    let active = true;
+    (async () => {
+      const {
+        prevTerm,
+        prevYear
+      } = getPrevTermYear(term, year);
+      const map = {};
+      const addFromList = lst => {
+        (lst || []).forEach(l => {
+          const tot = SUBJECTS.reduce((a, s) => a + (Number(l.scores?.[s]) || 0), 0);
+          if (tot > 0) map[l.name] = tot;
+        });
+      };
+      if (isSplitGrade(grade)) {
+        const e = await loadShared(storageKey(grade, "East", prevTerm, prevYear), null);
+        const w = await loadShared(storageKey(grade, "West", prevTerm, prevYear), null);
+        addFromList(e);
+        addFromList(w);
+      } else {
+        const s = await loadShared(storageKey(grade, "", prevTerm, prevYear), null);
+        addFromList(s);
+      }
+      if (active) setPrevTermMap(map);
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, grade, term, year]);
+  const commentScope = isSplitGrade(grade) ? viewMode === "combined" ? "Combined" : stream : "";
+  useEffect(() => {
+    if (page !== "results") return;
+    let active = true;
+    loadShared(commentKey(grade, commentScope, term, year), "").then(c => {
+      if (active) setComment(c || "");
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, grade, commentScope, term, year]);
+  async function saveComment(text) {
+    setComment(text);
+    await saveShared(commentKey(grade, commentScope, term, year), text);
+    setShowComment(false);
+  }
+
+  // ── storage helpers ────────────────────────────────────────────────────
+  async function loadOneLearnersList(gr, str) {
+    const lk = learnersKey(gr, str || "");
+    const stored = await loadShared(lk, null);
+    // Only use the names from the saved roster — NEVER carry over its scores,
+    // since those scores belong to whichever term was last saved. The correct
+    // term's marks (if any) are applied separately below by loadOneScores.
+    if (stored && stored.length > 0) return stored.map(l => ({
+      name: l.name,
+      scores: blankScores()
+    }));
+    // Fall back to initial data only for 2026 (seed year)
+    if (Number(year) <= 2026) {
+      const base = (INITIAL_LEARNERS[gr] || {})[str || ""] || [];
+      return base.map(l => ({
+        name: l.name,
+        scores: blankScores()
+      }));
+    }
+    // In 2027+ with no stored data, start empty
+    return [];
+  }
+  async function loadOneScores(lrns, gr, str) {
+    const sk = storageKey(gr, str, term, year);
+    let stored = await loadShared(sk, null);
+    // First time opening Mid Term 2 / 2026 for this class (nothing saved yet)?
+    // Pre-fill with the marks transferred from the school's Excel workbook.
+    if (!stored && term === SEED_TERM && year === SEED_YEAR && Number(year) <= 2026) {
+      stored = (SEED_SCORES[gr] || {})[str] || null;
+    }
+    if (!stored) return lrns;
+    return lrns.map(l => {
+      const m = stored.find(s => s.name === l.name);
+      return m ? {
+        ...l,
+        scores: m.scores
+      } : l;
+    });
+  }
+
+  // Determine if a grade uses split (East/West) streams in current year
+  function isSplitGrade(g) {
+    if (Number(year) < 2027) return g === "8";
+    if (g === "8") return grade8Mode === "split";
+    if (g === "7") return grade7Mode === "split";
+    if (g === "9") return grade9Mode === "split";
+    return false;
+  }
+  async function openClass() {
+    setOpening(true);
+    try {
+      const split = isSplitGrade(grade);
+      if (split) {
+        let e = await loadOneLearnersList(grade, "East");
+        let w = await loadOneLearnersList(grade, "West");
+        e = await loadOneScores(e, grade, "East");
+        w = await loadOneScores(w, grade, "West");
+        setLearnersEast(e);
+        setLearnersWest(w);
+        setLearnersSingle([]);
+        if (!stream || stream !== "East" && stream !== "West") setStream("East");
+      } else {
+        let s = await loadOneLearnersList(grade, "");
+        s = await loadOneScores(s, grade, "");
+        setLearnersSingle(s);
+        setLearnersEast([]);
+        setLearnersWest([]);
+      }
+      setPage("results");
+      setSaved(false);
+      setDirty(false);
+    } finally {
+      setOpening(false);
+    }
+  }
+  async function saveCurrentResults() {
+    setSaving(true);
+    try {
+      const split = isSplitGrade(grade);
+      if (split) {
+        await saveShared(learnersKey(grade, "East"), learnersEast.map(l => ({
+          name: l.name,
+          scores: l.scores
+        })));
+        await saveShared(learnersKey(grade, "West"), learnersWest.map(l => ({
+          name: l.name,
+          scores: l.scores
+        })));
+        await saveShared(storageKey(grade, "East", term, year), learnersEast.map(l => ({
+          name: l.name,
+          scores: l.scores
+        })));
+        await saveShared(storageKey(grade, "West", term, year), learnersWest.map(l => ({
+          name: l.name,
+          scores: l.scores
+        })));
+      } else {
+        await saveShared(learnersKey(grade, ""), learnersSingle.map(l => ({
+          name: l.name,
+          scores: l.scores
+        })));
+        await saveShared(storageKey(grade, "", term, year), learnersSingle.map(l => ({
+          name: l.name,
+          scores: l.scores
+        })));
+      }
+      setSaved(true);
+      setDirty(false);
+      setTimeout(() => setSaved(false), 2500);
+    } finally {
+      setSaving(false);
+    }
+  }
+  function setLearnersByStream(str, data) {
+    const split = isSplitGrade(grade);
+    if (!split) {
+      setLearnersSingle(data);
+      return;
+    }
+    if (str === "East") setLearnersEast(data);else setLearnersWest(data);
+  }
+  function getLearnersByStream(str) {
+    if (!isSplitGrade(grade)) return learnersSingle;
+    return str === "East" ? learnersEast : learnersWest;
+  }
+  function handleScoreSave(learner, payload) {
+    const split = isSplitGrade(grade);
+    const oldStream = learner.stream || stream;
+    const newStream = split ? payload.stream || oldStream : "";
+    const updated = {
+      name: payload.name,
+      scores: payload.scores
+    };
+    if (split && newStream !== oldStream) {
+      // Move learner from old stream's list to the new one
+      const oldList = getLearnersByStream(oldStream).filter(l => l.name !== learner.name);
+      setLearnersByStream(oldStream, oldList);
+      const newList = [...getLearnersByStream(newStream), {
+        ...updated,
+        stream: newStream
+      }];
+      setLearnersByStream(newStream, newList);
+    } else {
+      const lrns = getLearnersByStream(oldStream);
+      const list = lrns.map(l => l.name === learner.name ? {
+        ...l,
+        ...updated
+      } : l);
+      setLearnersByStream(oldStream, list);
+    }
+    setEditingLearner(null);
+    setDirty(true);
+  }
+  function handleAddLearner(name, streamSel) {
+    const split = isSplitGrade(grade);
+    const targetStream = split ? streamSel || stream : "";
+    const lrns = getLearnersByStream(targetStream);
+    if (lrns.find(l => l.name === name)) {
+      setShowAddLearner(false);
+      return;
+    }
+    setLearnersByStream(targetStream, [...lrns, {
+      name,
+      scores: blankScores()
+    }]);
+    setShowAddLearner(false);
+    setDirty(true);
+  }
+  function handleDeleteLearner(name, str) {
+    if (!window.confirm(`Remove ${name}?`)) return;
+    const lrns = getLearnersByStream(str || stream);
+    setLearnersByStream(str || stream, lrns.filter(l => l.name !== name));
+    setDirty(true);
+  }
+
+  // Downloads a self-contained HTML file the user can open and print/save as
+  // PDF from their own browser. The downloaded file includes its own Print
+  // button, so printing happens from that clean isolated page — far more
+  // reliable than trying to print directly from inside the live app.
+  function findPrintNode(mode) {
+    if (mode === "blank") return downloadRef.current?.querySelector("#dl-blank-list");
+    if (mode === "filled") return downloadRef.current?.querySelector("#dl-filled-list");
+    if (mode === "all") return downloadRef.current?.querySelector("#dl-all-reports");
+    const container = downloadRef.current?.querySelector("#dl-all-reports");
+    return container ? Array.from(container.children).find(ch => ch.getAttribute("data-name") === mode.name) : null;
+  }
+  function buildPrintableHTML(node, isList, filename, autoPrint) {
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${filename}</title>
+<style>
+  body{margin:0;background:#fff;font-family:Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+  .no-print{display:none!important;}
+  .report-card{page-break-after:always;}
+  .print-classlist{page-break-after:always;}
+  @page{size:A4 ${isList ? "landscape" : "portrait"};margin:0.7cm;}
+  table{border-collapse:collapse;}
+  #__printBtnBar{position:sticky;top:0;background:#111;padding:10px;text-align:center;z-index:999;}
+  #__printBtnBar button{background:#fff;color:#111;border:none;border-radius:6px;padding:8px 18px;font-size:14px;font-weight:700;cursor:pointer;}
+</style>
+</head><body>
+<div id="__printBtnBar" class="no-print"><button onclick="window.print()">🖨 Print This Page</button></div>
+${node.innerHTML}
+${autoPrint ? "<scr" + "ipt>window.onload=function(){setTimeout(function(){window.print();},300);};</scr" + "ipt>" : ""}
+</body></html>`;
+  }
+  function handleDownload(mode, filename) {
+    const isList = mode === "blank" || mode === "filled";
+    const node = findPrintNode(mode);
+    if (!node) {
+      alert("That report isn't ready yet — make sure marks have been entered, then try again.");
+      return;
+    }
+    const html = buildPrintableHTML(node, isList, filename, false);
+    const blob = new Blob([html], {
+      type: "text/html"
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${filename}.html`;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  }
+
+  // Opens the printable content in a new tab and triggers the print dialog
+  // automatically there — a clean, isolated page prints far more reliably
+  // than trying to print directly from inside the live app.
+  function handlePrint(mode, filename) {
+    const isList = mode === "blank" || mode === "filled";
+    const node = findPrintNode(mode);
+    if (!node) {
+      alert("That report isn't ready yet — make sure marks have been entered, then try again.");
+      return;
+    }
+    const html = buildPrintableHTML(node, isList, filename, true);
+    const blob = new Blob([html], {
+      type: "text/html"
+    });
+    const url = URL.createObjectURL(blob);
+    const win2 = window.open(url, "_blank");
+    if (!win2) alert("Your browser blocked the print preview pop-up. Please allow pop-ups for this page and try again.");
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  function handleDownloadTemplate() {
+    if (split && viewMode === "combined") {
+      alert("Please open a specific stream (not Combined) to download a class-specific template — each stream is stored separately.");
+      return;
+    }
+    const list = getLearnersByStream(stream);
+    const header = ["Name", ...SUBJECTS];
+    const rows = [header, ...list.map(l => [l.name, ...SUBJECTS.map(s => l.scores[s] || "")])];
+    downloadCSV(rows, `${getStreamLabel(grade, stream).replace(/\s/g, "_")}_MarksTemplate.csv`);
+  }
+  async function handleImportFile(file) {
+    if (split && viewMode === "combined") {
+      alert("Please open a specific stream (not Combined) before importing — each stream is stored separately.");
+      return;
+    }
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const rows = parseCSVText(text);
+      if (rows.length < 2) {
+        alert("That file doesn't look like a valid CSV with a header row and data.");
+        return;
+      }
+      const header = rows[0].map(h => h.trim().toUpperCase());
+      const subjIdx = {};
+      SUBJECTS.forEach(s => {
+        const idx = header.findIndex(h => h === s.toUpperCase());
+        if (idx > -1) subjIdx[s] = idx;
+      });
+      const list = [...getLearnersByStream(stream)];
+      let updated = 0,
+        added = 0;
+      for (let r = 1; r < rows.length; r++) {
+        const row = rows[r];
+        const rawName = (row[0] || "").trim();
+        if (!rawName) continue;
+        const name = rawName.toUpperCase();
+        const newScores = {};
+        let any = false;
+        SUBJECTS.forEach(s => {
+          if (subjIdx[s] !== undefined) {
+            const raw = row[subjIdx[s]];
+            if (raw !== undefined && raw.trim() !== "") {
+              let v = Number(raw);
+              if (!isNaN(v)) {
+                v = Math.max(0, Math.min(100, v));
+                newScores[s] = v;
+                any = true;
+              }
+            }
+          }
+        });
+        if (!any) continue;
+        const idx = list.findIndex(l => l.name === name);
+        if (idx > -1) {
+          list[idx] = {
+            ...list[idx],
+            scores: {
+              ...list[idx].scores,
+              ...newScores
+            }
+          };
+          updated++;
+        } else {
+          list.push({
+            name,
+            scores: {
+              ...blankScores(),
+              ...newScores
+            }
+          });
+          added++;
+        }
+      }
+      setLearnersByStream(stream, list);
+      setDirty(true);
+      alert(`Import complete: ${updated} learner(s) updated, ${added} new learner(s) added.`);
+    } catch (e) {
+      alert("Could not read that file. Please make sure it's a CSV exported from Excel.");
+    }
+  }
+  function handleDownloadCSV() {
+    const header = ["#", "Name", "Stream", ...SUBJECTS, "Total", "Avg%", "Points", "Band", "Class Rank"];
+    if (split) header.push("Grade Rank");
+    const rows = [header];
+    const list = split ? viewMode === "combined" ? splitCombined.combined : stream === "East" ? splitCombined.east : splitCombined.west : singleRanked;
+    list.forEach((l, i) => {
+      const og = l.total > 0 ? getGrade(l.avg) : null;
+      const row = [i + 1, l.name, l.stream || grade, ...SUBJECTS.map(s => l.scores[s] || ""), l.total || "", l.total ? l.avg : "", l.total ? l.points : "", og ? og.sub : "", l.total ? l.rank : ""];
+      if (split) row.push(l.overallRank || "");
+      rows.push(row);
+    });
+    // Add means row
+    const mr = ["", "CLASS MEAN", "", ...SUBJECTS.map(s => means[s]), "", "", "", "", ""];
+    if (split) mr.push("");
+    rows.push(mr);
+    const lbl = split && viewMode === "combined" ? `${gradeLabel.replace(/\s/g, "")}_All` : getStreamLabel(grade, stream).replace(/\s/g, "_");
+    downloadCSV(rows, `${lbl}_${term.replace(/\s/g, "_")}_${year}.csv`);
+  }
+
+  // ── HOME ────────────────────────────────────────────────────────────────
+  if (page === "home") {
+    // Determine if current grade is split (East/West) for home UI
+    const homeSplit = isSplitGrade(grade);
+    const gradeLabel = grade === "8" ? "Grade 8" : grade === "7" ? "Grade 7" : "Grade 9";
+    return /*#__PURE__*/React.createElement("div", {
+      style: S.page
+    }, showWizard && /*#__PURE__*/React.createElement(YearAdvancementWizard, {
+      fromYear: String(Number(year) - 1),
+      toYear: year,
+      onDone: async () => {
+        setShowWizard(false);
+        const g8m = await loadShared(`sision_grade8_mode_${year}`, "split");
+        const g7m = await loadShared(`sision_grade7_mode_${year}`, "single");
+        const g9m = await loadShared(`sision_grade9_mode_${year}`, "single");
+        setGrade8Mode(g8m || "split");
+        setGrade7Mode(g7m || "single");
+        setGrade9Mode(g9m || "single");
+      },
+      onSkip: () => setShowWizard(false)
+    }), /*#__PURE__*/React.createElement("div", {
+      style: S.header
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.schoolName
+    }, "SISION JUNIOR SCHOOL"), /*#__PURE__*/React.createElement("div", {
+      style: S.schoolSub
+    }, "Naivasha · Junior Secondary School"), /*#__PURE__*/React.createElement("div", {
+      style: S.systemTitle
+    }, "CBC Learner Ranking & Report Card System")), /*#__PURE__*/React.createElement("div", {
+      style: S.homeCard
+    }, /*#__PURE__*/React.createElement("h2", {
+      style: S.cardTitle
+    }, "Select Class"), !wizardChecked && /*#__PURE__*/React.createElement("p", {
+      style: {
+        fontSize: 12,
+        color: "#888"
+      }
+    }, "Checking year setup…"), Number(year) >= 2027 && wizardChecked && !showWizard && /*#__PURE__*/React.createElement("div", {
+      style: {
+        background: "#f0fdf4",
+        border: "1px solid #86efac",
+        borderRadius: 8,
+        padding: "8px 14px",
+        fontSize: 12,
+        marginBottom: 14,
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center"
+      }
+    }, /*#__PURE__*/React.createElement("span", null, "✅ Year ", year, " is set up. ", /*#__PURE__*/React.createElement("b", null, "Grade 8:"), " ", grade8Mode === "split" ? "East & West" : "Single", " · ", /*#__PURE__*/React.createElement("b", null, "Grade 7:"), " ", grade7Mode === "split" ? "East & West" : "Single", " · ", /*#__PURE__*/React.createElement("b", null, "Grade 9:"), " ", grade9Mode === "split" ? "East & West" : "Single"), /*#__PURE__*/React.createElement("button", {
+      style: {
+        fontSize: 11,
+        padding: "4px 10px",
+        border: "1px solid #888",
+        borderRadius: 6,
+        cursor: "pointer",
+        background: "#fff"
+      },
+      onClick: () => setShowWizard(true)
+    }, "Re-run Wizard")), /*#__PURE__*/React.createElement("div", {
+      style: S.formGrid
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.field
+    }, /*#__PURE__*/React.createElement("label", {
+      style: S.label
+    }, "Grade"), /*#__PURE__*/React.createElement("select", {
+      style: S.select,
+      value: grade,
+      onChange: e => {
+        const g = e.target.value;
+        setGrade(g);
+        // Set appropriate default stream
+        if (Number(year) < 2027) {
+          if (g === "8") setStream("East");else setStream("");
+        } else {
+          const m = g === "8" ? grade8Mode : g === "7" ? grade7Mode : grade9Mode;
+          if (m === "split") setStream("East");else setStream("");
+        }
+      }
+    }, /*#__PURE__*/React.createElement("option", {
+      value: "7"
+    }, "Grade 7"), /*#__PURE__*/React.createElement("option", {
+      value: "8"
+    }, "Grade 8"), /*#__PURE__*/React.createElement("option", {
+      value: "9"
+    }, "Grade 9"))), homeSplit && /*#__PURE__*/React.createElement("div", {
+      style: S.field
+    }, /*#__PURE__*/React.createElement("label", {
+      style: S.label
+    }, "View"), /*#__PURE__*/React.createElement("select", {
+      style: S.select,
+      value: viewMode,
+      onChange: e => setViewMode(e.target.value)
+    }, /*#__PURE__*/React.createElement("option", {
+      value: "stream"
+    }, "Single Stream"), /*#__PURE__*/React.createElement("option", {
+      value: "combined"
+    }, "All ", gradeLabel, " (Combined)"))), homeSplit && viewMode === "stream" && /*#__PURE__*/React.createElement("div", {
+      style: S.field
+    }, /*#__PURE__*/React.createElement("label", {
+      style: S.label
+    }, "Stream"), /*#__PURE__*/React.createElement("select", {
+      style: S.select,
+      value: stream,
+      onChange: e => setStream(e.target.value)
+    }, /*#__PURE__*/React.createElement("option", null, "East"), /*#__PURE__*/React.createElement("option", null, "West"))), /*#__PURE__*/React.createElement("div", {
+      style: S.field
+    }, /*#__PURE__*/React.createElement("label", {
+      style: S.label
+    }, "Term / Exam"), /*#__PURE__*/React.createElement("select", {
+      style: S.select,
+      value: term,
+      onChange: e => setTerm(e.target.value)
+    }, TERMS.map(t => /*#__PURE__*/React.createElement("option", {
+      key: t
+    }, t)))), /*#__PURE__*/React.createElement("div", {
+      style: S.field
+    }, /*#__PURE__*/React.createElement("label", {
+      style: S.label
+    }, "Year"), /*#__PURE__*/React.createElement("select", {
+      style: S.select,
+      value: year,
+      onChange: e => setYear(e.target.value)
+    }, YEARS.map(y => /*#__PURE__*/React.createElement("option", {
+      key: y
+    }, y)))), /*#__PURE__*/React.createElement("div", {
+      style: S.field
+    }, /*#__PURE__*/React.createElement("label", {
+      style: S.label
+    }, "Class Teacher"), /*#__PURE__*/React.createElement("input", {
+      style: S.input,
+      value: classTeacher,
+      onChange: e => setClassTeacher(e.target.value),
+      placeholder: "e.g. Ms. Zipporah Kiarie"
+    })), /*#__PURE__*/React.createElement("div", {
+      style: S.field
+    }, /*#__PURE__*/React.createElement("label", {
+      style: S.label
+    }, "Closing Day"), /*#__PURE__*/React.createElement("input", {
+      style: S.input,
+      type: "date",
+      value: closingDay,
+      onChange: e => setClosingDay(e.target.value)
+    })), /*#__PURE__*/React.createElement("div", {
+      style: S.field
+    }, /*#__PURE__*/React.createElement("label", {
+      style: S.label
+    }, "Opening Day"), /*#__PURE__*/React.createElement("input", {
+      style: S.input,
+      type: "date",
+      value: openingDay,
+      onChange: e => setOpeningDay(e.target.value)
+    }))), /*#__PURE__*/React.createElement("button", {
+      style: S.btn,
+      onClick: openClass,
+      disabled: opening || !wizardChecked && Number(year) >= 2027
+    }, opening ? "Loading…" : !wizardChecked && Number(year) >= 2027 ? "Setting up year…" : "Open Class →")), /*#__PURE__*/React.createElement("div", {
+      style: S.gradeCard
+    }, /*#__PURE__*/React.createElement("h3", {
+      style: S.cardTitle
+    }, "CBC Grading Scale"), /*#__PURE__*/React.createElement("div", {
+      style: S.gradeGrid
+    }, GRADES.map(g => /*#__PURE__*/React.createElement("div", {
+      key: g.sub,
+      style: S.gradeCell
+    }, /*#__PURE__*/React.createElement("span", {
+      style: S.gradeBadge
+    }, g.sub), /*#__PURE__*/React.createElement("span", {
+      style: S.gradeRange
+    }, g.min, "–", g.max, "%"), /*#__PURE__*/React.createElement("span", {
+      style: S.gradePoints
+    }, g.points, " pts · ", g.band))))));
+  }
+
+  // ── RESULTS ─────────────────────────────────────────────────────────────
+  if (page === "results") {
+    const split = isSplitGrade(grade);
+    const gradeLabel = grade === "8" ? "Grade 8" : grade === "7" ? "Grade 7" : "Grade 9";
+    const label = split && viewMode === "combined" ? `${gradeLabel} (East + West Combined)` : getStreamLabel(grade, stream);
+    const levelCounts = {};
+    ["EE", "ME", "AE", "BE"].forEach(l => levelCounts[l] = ranked.filter(r => r.level === l).length);
+    const overallTotal = split ? splitCombined ? splitCombined.total : 0 : 0;
+
+    // For stream view: show stream switcher tabs
+    const showStreamTabs = split && viewMode === "stream";
+    return /*#__PURE__*/React.createElement("div", {
+      style: S.page
+    }, editingLearner && /*#__PURE__*/React.createElement(ScoreEntryModal, {
+      learner: editingLearner,
+      grade: grade,
+      splitMode: split,
+      onSave: payload => handleScoreSave(editingLearner, payload),
+      onClose: () => setEditingLearner(null)
+    }), showAddLearner && /*#__PURE__*/React.createElement(AddLearnerModal, {
+      grade: grade,
+      splitMode: split,
+      defaultStream: stream,
+      onAdd: handleAddLearner,
+      onClose: () => setShowAddLearner(false)
+    }), showHistory && /*#__PURE__*/React.createElement(HistoryModal, {
+      grade: grade,
+      stream: currentStream,
+      onClose: () => setShowHistory(false)
+    }), showComment && /*#__PURE__*/React.createElement(CommentModal, {
+      initial: comment,
+      scopeLabel: isSplitGrade(grade) ? viewMode === "combined" ? `${gradeLabel} (East + West)` : `${gradeLabel} ${stream}` : `Grade ${grade}`,
+      onSave: saveComment,
+      onClose: () => setShowComment(false)
+    }), /*#__PURE__*/React.createElement("div", {
+      style: S.topBar,
+      className: "no-print"
+    }, /*#__PURE__*/React.createElement("button", {
+      style: S.backBtn,
+      onClick: () => {
+        if (dirty && !window.confirm("You have unsaved changes. Leave without saving?")) return;
+        setPage("home");
+      }
+    }, "← Back"), /*#__PURE__*/React.createElement("div", {
+      style: S.topTitle
+    }, label, " · ", term, " ", year, /*#__PURE__*/React.createElement("span", {
+      style: {
+        display: "block",
+        fontWeight: 400,
+        fontSize: 10,
+        color: "#777"
+      }
+    }, "Saved locally on this laptop/browser only — not shared with anyone else"), dirty && /*#__PURE__*/React.createElement("span", {
+      style: {
+        display: "inline-block",
+        marginTop: 3,
+        background: "#b94a2c",
+        color: "#fff",
+        fontSize: 10,
+        fontWeight: 700,
+        padding: "2px 8px",
+        borderRadius: 10
+      }
+    }, "● Unsaved changes")), /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        gap: 6,
+        flexWrap: "wrap"
+      }
+    }, /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => setShowHistory(true)
+    }, "📂 History"), /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => setShowComment(true)
+    }, "💬 ", comment ? "Edit" : "Add", " Class Comment"), /*#__PURE__*/React.createElement("input", {
+      style: {
+        ...S.input,
+        maxWidth: 160,
+        fontSize: 12
+      },
+      placeholder: "🔍 Search learner…",
+      value: searchTerm,
+      onChange: e => setSearchTerm(e.target.value)
+    }), /*#__PURE__*/React.createElement("button", {
+      style: {
+        ...S.ghostBtn,
+        ...(saved ? {
+          background: "#e8f5e9",
+          color: "#2e7d32",
+          borderColor: "#2e7d32"
+        } : {})
+      },
+      onClick: saveCurrentResults,
+      disabled: saving
+    }, saving ? "Saving…" : saved ? "✓ Saved!" : "💾 Save"), !showStreamTabs || stream === "East" ? /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => setShowAddLearner(true)
+    }, "+ Learner") : /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => setShowAddLearner(true)
+    }, "+ Learner"), /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => setSortMode(sortMode === "rank" ? "name" : "rank")
+    }, sortMode === "rank" ? "🔤 Sort A–Z" : "🏆 Sort by Rank"), /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => handleDownload("blank", `Grade${grade}${viewMode === "combined" ? "_Combined" : "_" + stream}_BlankList`)
+    }, "⬇ Download Blank Class List"), /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => handlePrint("blank", `Grade${grade}${viewMode === "combined" ? "_Combined" : "_" + stream}_BlankList`)
+    }, "🖨 Print Blank Class List"), hasScores && /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => handleDownload("filled", `Grade${grade}${viewMode === "combined" ? "_Combined" : "_" + stream}_ResultsList`)
+    }, "⬇ Download Results List"), hasScores && /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => handlePrint("filled", `Grade${grade}${viewMode === "combined" ? "_Combined" : "_" + stream}_ResultsList`)
+    }, "🖨 Print Results List"), hasScores && /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => handleDownload("all", `Grade${grade}${viewMode === "combined" ? "_Combined" : "_" + stream}_AllReportForms`)
+    }, "⬇ Download All Report Forms"), hasScores && /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => handlePrint("all", `Grade${grade}${viewMode === "combined" ? "_Combined" : "_" + stream}_AllReportForms`)
+    }, "🖨 Print All Report Forms"), /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: handleDownloadCSV
+    }, "⬇ CSV"), /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: handleDownloadTemplate
+    }, "⬇ Marks Template (CSV)"), /*#__PURE__*/React.createElement("button", {
+      style: S.ghostBtn,
+      onClick: () => csvInputRef.current?.click()
+    }, "📥 Import Marks (CSV)"), /*#__PURE__*/React.createElement("input", {
+      ref: csvInputRef,
+      type: "file",
+      accept: ".csv",
+      style: {
+        display: "none"
+      },
+      onChange: e => {
+        const f = e.target.files?.[0];
+        if (f) handleImportFile(f);
+        e.target.value = "";
+      }
+    }))), showStreamTabs && /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        borderBottom: "2px solid #000",
+        background: "#fff"
+      },
+      className: "no-print"
+    }, ["East", "West"].map(s => /*#__PURE__*/React.createElement("button", {
+      key: s,
+      onClick: () => setStream(s),
+      style: {
+        padding: "10px 28px",
+        fontWeight: 700,
+        fontSize: 14,
+        border: "none",
+        borderBottom: stream === s ? "3px solid #000" : "3px solid transparent",
+        background: stream === s ? "#f0f0f0" : "#fff",
+        cursor: "pointer",
+        color: "#000"
+      }
+    }, gradeLabel, " ", s, " (", s === "East" ? splitCombined ? splitCombined.east.length : 0 : splitCombined ? splitCombined.west.length : 0, ")"))), /*#__PURE__*/React.createElement("div", {
+      style: S.summaryRow,
+      className: "no-print"
+    }, ["EE", "ME", "AE", "BE"].map(lv => /*#__PURE__*/React.createElement("div", {
+      key: lv,
+      style: S.summaryCell
+    }, /*#__PURE__*/React.createElement("span", {
+      style: S.sumLevel
+    }, lv), /*#__PURE__*/React.createElement("span", {
+      style: S.sumCount
+    }, levelCounts[lv]), /*#__PURE__*/React.createElement("span", {
+      style: S.sumLabel
+    }, "learners"))), /*#__PURE__*/React.createElement("div", {
+      style: {
+        ...S.summaryCell,
+        borderLeft: "2px solid #000"
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: S.sumLevel
+    }, "TOTAL"), /*#__PURE__*/React.createElement("span", {
+      style: S.sumCount
+    }, ranked.length), /*#__PURE__*/React.createElement("span", {
+      style: S.sumLabel
+    }, "learners")), hasScores && /*#__PURE__*/React.createElement("div", {
+      style: {
+        ...S.summaryCell,
+        borderLeft: "2px solid #000"
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: S.sumLevel
+    }, "MEAN"), /*#__PURE__*/React.createElement("span", {
+      style: S.sumCount
+    }, means["_classMean"] !== "–" ? means["_classMean"] + "%" : "–"), /*#__PURE__*/React.createElement("span", {
+      style: S.sumLabel
+    }, "class avg"))), /*#__PURE__*/React.createElement("div", {
+      style: S.tableWrap,
+      className: "no-print"
+    }, /*#__PURE__*/React.createElement("table", {
+      style: S.table
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
+      style: {
+        background: "#f0f0f0",
+        borderBottom: "2px solid #000"
+      }
+    }, /*#__PURE__*/React.createElement("th", {
+      style: S.th
+    }, "Class Rank"), split && /*#__PURE__*/React.createElement("th", {
+      style: S.th
+    }, "Gr. Rank"), viewMode === "combined" && /*#__PURE__*/React.createElement("th", {
+      style: S.th
+    }, "Stream"), /*#__PURE__*/React.createElement("th", {
+      style: {
+        ...S.th,
+        textAlign: "left",
+        minWidth: 140
+      }
+    }, "Name"), SUBJECTS.map(s => /*#__PURE__*/React.createElement("th", {
+      key: s,
+      style: S.th
+    }, s)), /*#__PURE__*/React.createElement("th", {
+      style: S.th
+    }, "Total"), /*#__PURE__*/React.createElement("th", {
+      style: S.th
+    }, "Avg"), /*#__PURE__*/React.createElement("th", {
+      style: S.th
+    }, "Pts"), /*#__PURE__*/React.createElement("th", {
+      style: S.th
+    }, "Band"), /*#__PURE__*/React.createElement("th", {
+      style: S.th
+    }, "Actions"))), /*#__PURE__*/React.createElement("tbody", null, filteredDisplay.map((l, i) => {
+      const og = l.total > 0 ? getGrade(l.avg) : null;
+      return /*#__PURE__*/React.createElement("tr", {
+        key: i,
+        style: {
+          background: i % 2 === 0 ? "#fff" : "#fafafa",
+          borderBottom: "1px solid #e0e0e0"
+        }
+      }, /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.tdC,
+          borderRight: "1px solid #e0e0e0"
+        }
+      }, /*#__PURE__*/React.createElement("span", {
+        style: S.rankBadge
+      }, l.rank)), split && /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.tdC,
+          borderRight: "1px solid #e0e0e0",
+          fontSize: 11,
+          fontWeight: 700
+        }
+      }, l.overallRank || "–", "/", overallTotal), viewMode === "combined" && /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.tdC,
+          borderRight: "1px solid #e0e0e0",
+          fontSize: 10
+        }
+      }, l.stream), /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.td,
+          fontWeight: 700,
+          borderRight: "1px solid #e0e0e0"
+        }
+      }, l.name), SUBJECTS.map(sub => {
+        const g = getGrade(l.scores[sub]);
+        return /*#__PURE__*/React.createElement("td", {
+          key: sub,
+          style: {
+            ...S.tdC,
+            borderRight: "1px solid #e8e8e8",
+            fontSize: 11
+          }
+        }, /*#__PURE__*/React.createElement("div", {
+          style: {
+            fontWeight: 700
+          }
+        }, l.scores[sub] || "–"), g && /*#__PURE__*/React.createElement("div", {
+          style: {
+            fontSize: 8,
+            color: "#444",
+            fontWeight: 700
+          }
+        }, g.sub));
+      }), /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.tdC,
+          fontWeight: 800,
+          borderRight: "1px solid #e0e0e0"
+        }
+      }, l.total || "–"), /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.tdC,
+          borderRight: "1px solid #e0e0e0"
+        }
+      }, l.total ? l.avg + "%" : "–"), /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.tdC,
+          borderRight: "1px solid #e0e0e0"
+        }
+      }, l.total ? l.points : "–"), /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.tdC,
+          fontWeight: 700,
+          fontSize: 10,
+          borderRight: "1px solid #e0e0e0"
+        }
+      }, og ? og.sub : "–"), /*#__PURE__*/React.createElement("td", {
+        style: {
+          ...S.tdC,
+          whiteSpace: "nowrap"
+        }
+      }, /*#__PURE__*/React.createElement("button", {
+        style: S.actionBtn,
+        title: "Edit",
+        onClick: () => setEditingLearner({
+          ...l,
+          stream: l.stream || stream
+        })
+      }, "✏️"), l.total > 0 && /*#__PURE__*/React.createElement("button", {
+        style: S.actionBtn,
+        title: "Download report form",
+        onClick: () => handleDownload(l, `${l.name.replace(/\s+/g, "_")}_ReportForm`)
+      }, "⬇"), l.total > 0 && /*#__PURE__*/React.createElement("button", {
+        style: S.actionBtn,
+        title: "Print report form",
+        onClick: () => handlePrint(l, `${l.name.replace(/\s+/g, "_")}_ReportForm`)
+      }, "🖨"), /*#__PURE__*/React.createElement("button", {
+        style: S.actionBtn,
+        title: "Remove",
+        onClick: () => handleDeleteLearner(l.name, l.stream || stream)
+      }, "🗑️")));
+    }), hasScores && /*#__PURE__*/React.createElement("tr", {
+      style: {
+        background: "#e8e8e8",
+        borderTop: "2px solid #000",
+        fontWeight: 700
+      }
+    }, /*#__PURE__*/React.createElement("td", {
+      style: S.tdC,
+      colSpan: split ? viewMode === "combined" ? 4 : 3 : 2
+    }, "CLASS MEAN"), SUBJECTS.map(sub => /*#__PURE__*/React.createElement("td", {
+      key: sub,
+      style: {
+        ...S.tdC,
+        fontSize: 11
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontWeight: 700
+      }
+    }, means[sub]), means[sub] !== "–" && /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 8,
+        color: "#444"
+      }
+    }, getGrade(means[sub])?.sub || ""))), /*#__PURE__*/React.createElement("td", {
+      colSpan: 6,
+      style: {
+        ...S.tdC,
+        fontSize: 11
+      }
+    }, "Class Mean: ", /*#__PURE__*/React.createElement("b", null, means["_meanTotal"], "/", means["_maxTotal"]), " \xA0(Avg: ", /*#__PURE__*/React.createElement("b", null, means["_classMean"] !== "–" ? means["_classMean"] + "%" : "–"), ")"))))), /*#__PURE__*/React.createElement("div", {
+      ref: downloadRef,
+      style: {
+        position: "absolute",
+        left: "-99999px",
+        top: 0,
+        width: 0,
+        height: 0,
+        overflow: "hidden"
+      },
+      "aria-hidden": "true"
+    }, /*#__PURE__*/React.createElement("div", {
+      id: "dl-blank-list"
+    }, /*#__PURE__*/React.createElement(PrintableClassList, {
+      learners: viewMode === "combined" ? [...learnersEast, ...learnersWest] : split ? stream === "East" ? learnersEast : learnersWest : learnersSingle,
+      grade: grade,
+      stream: viewMode === "combined" ? "East+West" : stream,
+      term: term,
+      year: year,
+      classTeacher: classTeacher,
+      hasScores: false,
+      overallTotal: overallTotal
+    })), /*#__PURE__*/React.createElement("div", {
+      id: "dl-filled-list"
+    }, /*#__PURE__*/React.createElement(PrintableClassList, {
+      learners: viewMode === "combined" ? [...learnersEast, ...learnersWest] : split ? stream === "East" ? learnersEast : learnersWest : learnersSingle,
+      grade: grade,
+      stream: viewMode === "combined" ? "East+West" : stream,
+      term: term,
+      year: year,
+      classTeacher: classTeacher,
+      hasScores: true,
+      overallTotal: overallTotal
+    })), /*#__PURE__*/React.createElement("div", {
+      id: "dl-all-reports"
+    }, filledLearners.map((l, i) => /*#__PURE__*/React.createElement(ReportCard, {
+      key: i,
+      learner: l,
+      grade: grade,
+      stream: l.stream || stream,
+      term: term,
+      year: year,
+      classTeacher: classTeacher,
+      comment: comment,
+      prevTotal: prevTermMap[l.name],
+      closingDay: closingDay,
+      openingDay: openingDay,
+      totalInClass: viewMode === "combined" ? filledLearners.filter(x => x.stream === l.stream).length : filledLearners.length,
+      overallTotal: overallTotal
+    })))), /*#__PURE__*/React.createElement("style", null, `
+          .no-print { } /* kept for any residual no-print classes */
+        `));
+  }
+}
+
+// ─── STYLES ───────────────────────────────────────────────────────────────────
+const S = {
+  page: {
+    fontFamily: "'Segoe UI',sans-serif",
+    minHeight: "100vh",
+    background: "#f5f5f5",
+    color: "#222"
+  },
+  header: {
+    background: "#111",
+    padding: "26px 24px",
+    textAlign: "center",
+    color: "#fff"
+  },
+  schoolName: {
+    fontSize: 26,
+    fontWeight: 900,
+    letterSpacing: 2,
+    color: "#fff"
+  },
+  schoolSub: {
+    fontSize: 13,
+    color: "#bbb",
+    marginBottom: 6
+  },
+  systemTitle: {
+    fontSize: 13,
+    background: "rgba(255,255,255,0.1)",
+    display: "inline-block",
+    padding: "5px 18px",
+    borderRadius: 18,
+    marginTop: 8,
+    color: "#fff"
+  },
+  homeCard: {
+    maxWidth: 820,
+    margin: "24px auto",
+    background: "#fff",
+    borderRadius: 10,
+    padding: 28,
+    boxShadow: "0 2px 10px rgba(0,0,0,0.07)",
+    border: "1px solid #ddd"
+  },
+  gradeCard: {
+    maxWidth: 820,
+    margin: "0 auto 24px",
+    background: "#fff",
+    borderRadius: 10,
+    padding: 22,
+    boxShadow: "0 2px 8px rgba(0,0,0,0.05)",
+    border: "1px solid #ddd"
+  },
+  cardTitle: {
+    fontWeight: 800,
+    fontSize: 15,
+    color: "#000",
+    marginBottom: 14,
+    borderBottom: "2px solid #000",
+    paddingBottom: 5
+  },
+  formGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit,minmax(175px,1fr))",
+    gap: 13,
+    marginBottom: 20
+  },
+  field: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 4
+  },
+  label: {
+    fontSize: 11,
+    fontWeight: 700,
+    color: "#444",
+    textTransform: "uppercase",
+    letterSpacing: 0.5
+  },
+  select: {
+    padding: "9px 10px",
+    borderRadius: 6,
+    border: "1.5px solid #bbb",
+    fontSize: 14,
+    background: "#fafafa"
+  },
+  input: {
+    padding: "9px 10px",
+    borderRadius: 6,
+    border: "1.5px solid #bbb",
+    fontSize: 14,
+    background: "#fafafa"
+  },
+  btn: {
+    background: "#111",
+    color: "#fff",
+    border: "none",
+    borderRadius: 8,
+    padding: "13px 24px",
+    fontSize: 15,
+    fontWeight: 700,
+    cursor: "pointer",
+    width: "100%"
+  },
+  ghostBtn: {
+    background: "#fff",
+    color: "#111",
+    border: "1.5px solid #888",
+    borderRadius: 6,
+    padding: "7px 12px",
+    fontSize: 12,
+    fontWeight: 700,
+    cursor: "pointer"
+  },
+  gradeGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(4,1fr)",
+    gap: 7
+  },
+  gradeCell: {
+    borderRadius: 6,
+    padding: "9px 11px",
+    display: "flex",
+    flexDirection: "column",
+    gap: 2,
+    border: "1px solid #ccc",
+    background: "#fff"
+  },
+  gradeBadge: {
+    fontWeight: 900,
+    fontSize: 13,
+    color: "#000"
+  },
+  gradeRange: {
+    fontSize: 11,
+    color: "#444"
+  },
+  gradePoints: {
+    fontSize: 9,
+    color: "#555"
+  },
+  topBar: {
+    background: "#fff",
+    padding: "10px 16px",
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    borderBottom: "2px solid #000",
+    position: "sticky",
+    top: 0,
+    zIndex: 100,
+    flexWrap: "wrap"
+  },
+  backBtn: {
+    background: "none",
+    border: "1.5px solid #aaa",
+    borderRadius: 6,
+    padding: "7px 12px",
+    cursor: "pointer",
+    fontSize: 13,
+    color: "#444"
+  },
+  topTitle: {
+    flex: 1,
+    fontWeight: 800,
+    color: "#000",
+    fontSize: 14
+  },
+  summaryRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    borderBottom: "2px solid #000",
+    background: "#fff"
+  },
+  summaryCell: {
+    padding: "10px 18px",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    minWidth: 80,
+    borderRight: "1px solid #ddd"
+  },
+  sumLevel: {
+    fontWeight: 900,
+    fontSize: 12,
+    color: "#000"
+  },
+  sumCount: {
+    fontWeight: 900,
+    fontSize: 24,
+    lineHeight: 1,
+    color: "#000"
+  },
+  sumLabel: {
+    fontSize: 9,
+    color: "#777"
+  },
+  tableWrap: {
+    background: "#fff",
+    overflow: "auto",
+    borderBottom: "1px solid #ddd"
+  },
+  table: {
+    width: "100%",
+    borderCollapse: "collapse",
+    fontSize: 12
+  },
+  th: {
+    padding: "8px 6px",
+    fontWeight: 700,
+    fontSize: 10,
+    textAlign: "center",
+    whiteSpace: "nowrap",
+    border: "1px solid #000",
+    color: "#000",
+    background: "#f0f0f0"
+  },
+  td: {
+    padding: "5px 7px",
+    border: "1px solid #999",
+    color: "#000"
+  },
+  tdC: {
+    padding: "4px 5px",
+    textAlign: "center",
+    border: "1px solid #999",
+    color: "#000"
+  },
+  rankBadge: {
+    display: "inline-block",
+    width: 22,
+    height: 22,
+    lineHeight: "22px",
+    borderRadius: "50%",
+    fontSize: 10,
+    fontWeight: 800,
+    textAlign: "center",
+    background: "#ddd",
+    color: "#000"
+  },
+  actionBtn: {
+    border: "1px solid #ddd",
+    borderRadius: 5,
+    padding: "3px 5px",
+    cursor: "pointer",
+    fontSize: 12,
+    marginRight: 2,
+    background: "#fafafa"
+  }
+};
+const RC = {
+  page: {
+    background: "#fff",
+    color: "#000",
+    width: "190mm",
+    margin: "0 auto 30px",
+    padding: "10mm 12mm",
+    fontFamily: "Arial,sans-serif",
+    fontSize: 11,
+    boxSizing: "border-box",
+    border: "1px solid #888"
+  },
+  header: {
+    borderBottom: "3px solid #000",
+    marginBottom: 8,
+    paddingBottom: 7,
+    textAlign: "center"
+  },
+  schoolName: {
+    fontSize: 20,
+    fontWeight: 900,
+    letterSpacing: 1,
+    color: "#000"
+  },
+  schoolSub: {
+    fontSize: 10,
+    color: "#444"
+  },
+  reportTitle: {
+    fontSize: 12,
+    fontWeight: 700,
+    marginTop: 4,
+    color: "#000"
+  },
+  infoRow: {
+    display: "flex",
+    gap: 8,
+    flexWrap: "wrap",
+    background: "#f2f2f2",
+    padding: "7px 10px",
+    borderRadius: 4,
+    marginBottom: 8,
+    border: "1px solid #ccc"
+  },
+  infoBlock: {
+    display: "flex",
+    gap: 4,
+    alignItems: "center",
+    flex: 1
+  },
+  infoLabel: {
+    fontWeight: 800,
+    fontSize: 9,
+    color: "#444",
+    textTransform: "uppercase"
+  },
+  infoVal: {
+    fontWeight: 700,
+    fontSize: 11,
+    color: "#000"
+  },
+  sectionTitle: {
+    fontWeight: 900,
+    fontSize: 10,
+    letterSpacing: 1,
+    color: "#000",
+    borderBottom: "2px solid #000",
+    paddingBottom: 2,
+    marginBottom: 5,
+    textTransform: "uppercase"
+  },
+  table: {
+    width: "100%",
+    borderCollapse: "collapse",
+    marginBottom: 8
+  },
+  th: {
+    background: "#000",
+    color: "#fff",
+    padding: "5px 7px",
+    fontWeight: 700,
+    fontSize: 10,
+    textAlign: "left",
+    border: "1px solid #888"
+  },
+  thC: {
+    background: "#000",
+    color: "#fff",
+    padding: "5px 7px",
+    fontWeight: 700,
+    fontSize: 10,
+    textAlign: "center",
+    border: "1px solid #888"
+  },
+  td: {
+    padding: "5px 7px",
+    border: "1px solid #ddd",
+    color: "#000"
+  },
+  tdC: {
+    padding: "5px 7px",
+    border: "1px solid #ddd",
+    textAlign: "center",
+    color: "#000"
+  },
+  codeBadge: {
+    fontWeight: 900,
+    fontSize: 11,
+    color: "#000",
+    border: "1.5px solid #000",
+    borderRadius: 3,
+    padding: "1px 5px"
+  },
+  summaryBox: {
+    display: "flex",
+    border: "2px solid #000",
+    overflow: "hidden",
+    marginBottom: 10
+  },
+  summaryItem: {
+    flex: 1,
+    padding: "7px 5px",
+    textAlign: "center",
+    borderRight: "1px solid #bbb"
+  },
+  sumLabel: {
+    fontSize: 8,
+    color: "#555",
+    textTransform: "uppercase",
+    letterSpacing: 0.5
+  },
+  sumVal: {
+    fontSize: 14,
+    fontWeight: 900,
+    color: "#000"
+  },
+  bottomRow: {
+    display: "flex",
+    gap: 10,
+    marginBottom: 8
+  },
+  gradingKey: {
+    width: 140,
+    flexShrink: 0
+  },
+  keyTitle: {
+    fontWeight: 900,
+    fontSize: 9,
+    letterSpacing: 0.5,
+    color: "#000",
+    borderBottom: "2px solid #000",
+    paddingBottom: 2,
+    marginBottom: 4,
+    textTransform: "uppercase"
+  },
+  kth: {
+    padding: "3px 5px",
+    fontWeight: 700,
+    fontSize: 8,
+    textAlign: "center",
+    border: "1px solid #000"
+  },
+  ktd: {
+    padding: "3px 5px",
+    textAlign: "center",
+    fontSize: 8,
+    border: "1px solid #999",
+    color: "#000"
+  },
+  datesBox: {
+    flex: 1,
+    border: "1px solid #bbb",
+    borderRadius: 4,
+    padding: "8px 10px"
+  },
+  commentInline: {
+    marginTop: 6,
+    paddingTop: 6,
+    borderTop: "1px dashed #999"
+  },
+  commentLabel: {
+    fontSize: 8,
+    fontWeight: 800,
+    letterSpacing: 0.5,
+    color: "#333"
+  },
+  commentText: {
+    fontSize: 9.5,
+    lineHeight: 1.4,
+    color: "#222",
+    marginTop: 2,
+    fontStyle: "italic"
+  },
+  datesLine: {
+    fontSize: 10,
+    color: "#000",
+    marginBottom: 6
+  },
+  footer: {
+    textAlign: "center",
+    fontSize: 8,
+    color: "#555",
+    borderTop: "1px solid #bbb",
+    paddingTop: 5,
+    marginTop: 4
+  }
+};
+const CL = {
+  page: {
+    background: "#fff",
+    color: "#000",
+    fontFamily: "Arial,sans-serif",
+    fontSize: 9,
+    padding: "5mm 7mm",
+    boxSizing: "border-box"
+  },
+  header: {
+    textAlign: "center",
+    borderBottom: "3px solid #000",
+    marginBottom: 7,
+    paddingBottom: 5
+  },
+  schoolName: {
+    fontSize: 15,
+    fontWeight: 900,
+    color: "#000",
+    letterSpacing: 1
+  },
+  sub: {
+    fontSize: 9,
+    color: "#333",
+    marginTop: 2
+  },
+  table: {
+    width: "100%",
+    borderCollapse: "collapse",
+    fontSize: 8
+  },
+  th: {
+    background: "#000",
+    color: "#fff",
+    padding: "4px 3px",
+    fontWeight: 700,
+    textAlign: "center",
+    border: "1px solid #555",
+    fontSize: 8
+  },
+  td: {
+    padding: "4px 3px",
+    border: "1px solid #bbb",
+    color: "#000"
+  },
+  tdC: {
+    padding: "4px 3px",
+    border: "1px solid #bbb",
+    color: "#000",
+    textAlign: "center"
+  },
+  footer: {
+    textAlign: "center",
+    fontSize: 7,
+    color: "#555",
+    borderTop: "1px solid #ccc",
+    paddingTop: 4,
+    marginTop: 5
+  }
+};
+const M = {
+  overlay: {
+    position: "fixed",
+    inset: 0,
+    background: "rgba(0,0,0,0.45)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 999
+  },
+  box: {
+    background: "#fff",
+    borderRadius: 12,
+    padding: 24,
+    maxWidth: 480,
+    width: "90%",
+    boxShadow: "0 8px 32px rgba(0,0,0,0.18)",
+    border: "1px solid #ccc"
+  },
+  title: {
+    fontWeight: 800,
+    fontSize: 16,
+    color: "#000",
+    marginBottom: 14,
+    borderBottom: "2px solid #000",
+    paddingBottom: 7
+  },
+  grid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(3,1fr)",
+    gap: 11,
+    marginBottom: 18
+  },
+  field: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 4,
+    marginBottom: 10
+  },
+  label: {
+    fontSize: 11,
+    fontWeight: 700,
+    color: "#444",
+    textTransform: "uppercase"
+  },
+  input: {
+    padding: "8px 10px",
+    borderRadius: 6,
+    border: "1.5px solid #bbb",
+    fontSize: 14
+  },
+  actions: {
+    display: "flex",
+    gap: 10,
+    justifyContent: "flex-end",
+    marginTop: 6
+  },
+  cancel: {
+    background: "none",
+    border: "1.5px solid #aaa",
+    borderRadius: 7,
+    padding: "9px 18px",
+    cursor: "pointer",
+    fontSize: 14,
+    color: "#444"
+  },
+  save: {
+    background: "#000",
+    color: "#fff",
+    border: "none",
+    borderRadius: 7,
+    padding: "9px 22px",
+    cursor: "pointer",
+    fontSize: 14,
+    fontWeight: 700
+  }
+};
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+</script>
+</body>
+</html>
